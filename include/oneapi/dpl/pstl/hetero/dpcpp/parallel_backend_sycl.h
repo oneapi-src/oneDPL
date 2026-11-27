@@ -1144,7 +1144,7 @@ struct __parallel_find_or_nd_range_tuner
         {
             // Compute the number of groups and limit by the number of compute units
             __n_groups = std::min<std::size_t>(oneapi::dpl::__internal::__dpl_ceiling_div(__rng_n, __wgroup_size),
-                                               oneapi::dpl::__internal::__max_compute_units(__q));
+                                               oneapi::dpl::__internal::__max_compute_units(__q.get_device()));
         }
 
         return {__n_groups, __wgroup_size};

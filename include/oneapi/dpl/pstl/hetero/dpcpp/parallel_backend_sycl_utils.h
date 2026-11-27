@@ -111,9 +111,9 @@ __supports_sub_group_size(const sycl::device& __device, std::size_t __sub_group_
 }
 
 inline std::uint32_t
-__max_compute_units(const sycl::queue& __q)
+__max_compute_units(const sycl::device& __device)
 {
-    return __q.get_device().template get_info<sycl::info::device::max_compute_units>();
+    return __device.template get_info<sycl::info::device::max_compute_units>();
 }
 
 inline bool
@@ -327,8 +327,8 @@ __print_device_debug_info(const sycl::queue& __q, size_t __wg_size = 0, size_t _
 {
     std::cout << "Device info" << ::std::endl;
     std::cout << " > device name:         " << oneapi::dpl::__internal::__device_info(__q) << ::std::endl;
-    std::cout << " > max compute units:   " << (__max_cu ? __max_cu : oneapi::dpl::__internal::__max_compute_units(__q))
-              << ::std::endl;
+    std::cout << " > max compute units:   "
+              << (__max_cu ? __max_cu : oneapi::dpl::__internal::__max_compute_units(__q.get_device())) << ::std::endl;
     std::cout << " > max work-group size: "
               << (__wg_size ? __wg_size : oneapi::dpl::__internal::__max_work_group_size(__q)) << ::std::endl;
 }

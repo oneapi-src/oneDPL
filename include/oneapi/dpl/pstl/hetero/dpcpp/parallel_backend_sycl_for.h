@@ -275,7 +275,7 @@ struct __parallel_for_large_submitter<__internal::__optional_kernel_name<_Name..
     {
         const std::uint16_t __work_group_size =
             oneapi::dpl::__internal::__max_work_group_size(__q, __work_group_size_limit);
-        const std::uint32_t __max_cu = oneapi::dpl::__internal::__max_compute_units(__q);
+        const std::uint32_t __max_cu = oneapi::dpl::__internal::__max_compute_units(__q.get_device());
         return __work_group_size * __iters_per_work_item * __max_cu;
     }
 
