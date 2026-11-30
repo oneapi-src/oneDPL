@@ -38,10 +38,10 @@ runs:
         set -exo pipefail
         # See the list of dependencies in https://github.com/AdaptiveCpp/AdaptiveCpp/blob/develop/doc/installing.md
         sudo apt-get update -y
-        # Boost and LLVM 18 packages for Ubuntu 24.04
+        # Boost and default LLVM/Clang packages
         sudo apt-get install -y \
           libboost-context-dev libboost-fiber-dev \
-          libclang-18-dev clang-tools-18 libomp-18-dev llvm-18-dev lld-18 llvm-18 clang-18
+          libclang-dev clang-tools libomp-dev llvm-dev lld llvm clang
     - name: Build and install AdaptiveCpp
       shell: bash
       env:
@@ -57,7 +57,7 @@ runs:
         # Install for hipSYCL OpenMP host device (default)
         cmake -S "${src_dir}" -B "${src_dir}/build" \
           -DCMAKE_INSTALL_PREFIX="${ACPP_INSTALL_DIR}" \
-          -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm
+          -DLLVM_DIR="$(llvm-config --cmakedir)"
         cmake --build "${src_dir}/build" --target install -j"$(nproc)"
         rm -rf "${src_dir}"
 

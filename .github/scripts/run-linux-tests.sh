@@ -71,9 +71,11 @@ fi
 cmake -DCMAKE_CXX_STANDARD="${STD}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
   -DCMAKE_CXX_COMPILER="${CXX_COMPILER}" -DONEDPL_BACKEND="${BACKEND}" -DCMAKE_CXX_FLAGS="${EXTRA_CXX_FLAGS}" ..
 make VERBOSE=1 -j${BUILD_CONCURRENCY} ${make_targets} |& tee build.log
+
 if [[ "${CXX_COMPILER}" == "acpp" ]]; then
-  acpp-info
-  # Skip running tests with AdaptiveCpp for now due to segmentation faults likely caused by sycl::buffer issues.
+  # Skip running tests with AdaptiveCpp for now due to issues:
+  # - https://github.com/AdaptiveCpp/AdaptiveCpp/issues/1574
+  # - https://github.com/AdaptiveCpp/AdaptiveCpp/issues/2208
   python "${GITHUB_WORKSPACE}/.github/scripts/job_summary.py" --build-log build.log \
                                                               --output-file summary.md --compiler "${CXX_COMPILER}"
 else

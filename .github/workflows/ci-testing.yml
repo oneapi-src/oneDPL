@@ -159,7 +159,7 @@ jobs:
             build_type: RelWithAsserts
             backend: serial
             device_type: HOST
-          - os: ubuntu-24.04 # LLVM 18 packages used to build AdaptiveCpp target Ubuntu 24.04.
+          - os: ubuntu-latest
             ci_slot: 7
             cxx_compiler: acpp
             std: 17
