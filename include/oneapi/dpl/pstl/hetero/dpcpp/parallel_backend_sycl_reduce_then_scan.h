@@ -2486,24 +2486,26 @@ __parallel_transform_reduce_then_scan_impl(
     using _ValueType = typename _InitType::__value_type;
     using oneapi::dpl::__internal::__dpl_ceiling_div;
 
-    // Query the device's supported sub-group sizes to allocate storage conservatively and round
-    // the work-group size appropriately. The actual sub-group size used by each kernel is determined
-    // on the device (see __get_reduce_then_scan_actual_sub_group_size): a compile-time constant on the SPIR-V path and
-    // the actual per-sub-group get_local_range() otherwise.
     const sycl::device __device = __q.get_device();
+
+    // Query the device's supported sub-group sizes to allocate storage conservatively. The actual sub-group size used
+    // by each kernel is determined on the device (see __get_reduce_then_scan_actual_sub_group_size): a compile-time
+    // constant on the SPIR-V path and the actual per-sub-group get_local_range() otherwise.
     const std::uint8_t __min_sub_group_size =
         static_cast<std::uint8_t>(oneapi::dpl::__internal::__min_sub_group_size(__device));
-    const std::uint8_t __max_sub_group_size =
-        static_cast<std::uint8_t>(oneapi::dpl::__internal::__max_sub_group_size(__device));
     // Empirically determined maximum. May be less for non-full blocks.
     const bool __target_is_gpu = __device.is_gpu();
     constexpr bool __inclusive = _Inclusive::value;
     constexpr bool __is_unique_pattern_v = _IsUniquePattern::value;
-    // empirical derived caps for workgroup size based upon target
-    const std::uint32_t __wg_size_cap = __target_is_gpu ? 1024 : 128;
-    const std::uint32_t __max_work_group_size = oneapi::dpl::__internal::__max_work_group_size(__q, __wg_size_cap);
-    // Round down to nearest multiple of the max subgroup size to ensure compatibility with all sub-group sizes
-    const std::uint32_t __work_group_size = (__max_work_group_size / __max_sub_group_size) * __max_sub_group_size;
+    // Empirically derived caps of the work-group size based upon the target
+    constexpr std::size_t __wg_size_reduce_then_scan_gpu_cap = 1024;
+    constexpr std::size_t __wg_size_reduce_then_scan_cpu_cap = 128;
+    // Rounded down to a multiple of the max sub-group size to ensure compatibility with all sub-group sizes
+    const std::uint32_t __work_group_size =
+        static_cast<std::uint32_t>(oneapi::dpl::__internal::__select_work_group_size(
+            __device, oneapi::dpl::__internal::__wg_size_limits(__target_is_gpu ? __wg_size_reduce_then_scan_gpu_cap
+                                                                                : __wg_size_reduce_then_scan_cpu_cap)
+                          .__set_rounding_mode(oneapi::dpl::__internal::__wg_rounding::__sub_group_multiple)));
 
     // use work groups to match the number of compute units
     const std::uint32_t __max_compute_units = oneapi::dpl::__internal::__max_compute_units(__device);

@@ -25,7 +25,8 @@
 #include <cstddef>
 #include <cstdint> // std::uint8_t
 #include <cassert>
-#include <ratio> // std::ratio
+#include <limits> // std::numeric_limits
+#include <ratio>  // std::ratio
 #include <vector>
 
 #include "sycl_defs.h"
@@ -60,14 +61,11 @@ __device_info(const sycl::queue& __q)
 }
 #endif
 
+// The largest work-group size of the device. A kernel may support fewer work-items, see __select_work_group_size.
 inline std::size_t
-__max_work_group_size(const sycl::queue& __q, std::size_t __wg_size_limit = 8192)
+__max_work_group_size(const sycl::device& __device)
 {
-    std::size_t __wg_size = __q.get_device().template get_info<sycl::info::device::max_work_group_size>();
-    // Limit the maximum work-group size supported by the device to optimize the throughput or minimize communication
-    // costs. This is limited to 8192 which is the highest current limit of the tested hardware (opencl:cpu devices) to
-    // prevent huge work-group sizes returned on some devices (e.g., FPGU emulation).
-    return std::min(__wg_size, __wg_size_limit);
+    return __device.template get_info<sycl::info::device::max_work_group_size>();
 }
 
 // The local memory size of the device, or only a share of it, e.g. std::ratio<1, 2> to leave room for the memory used
@@ -87,6 +85,67 @@ __local_mem_work_group_size(const sycl::device& __device, std::size_t __bytes_pe
 {
     return __local_mem_size<_Share>(__device) / __bytes_per_work_item;
 }
+
+// The default cap of the work-group size: the highest limit of the tested hardware (opencl:cpu devices);
+// it prevents huge sizes returned by some devices (e.g., FPGA emulation).
+// The algorithms define their own caps next to their code.
+inline constexpr std::size_t __wg_size_default_cap = 8192;
+
+// How __select_work_group_size rounds the size down
+enum class __wg_rounding : std::uint8_t
+{
+    __none,
+    __sub_group_multiple // a multiple of the largest sub-group size of the device
+};
+
+// Limits of the work-group size of an algorithm beyond the limits of the device and of its kernels
+class __wg_size_limits
+{
+  public:
+    explicit __wg_size_limits(std::size_t __cap_value = __wg_size_default_cap) : __cap(__cap_value) {}
+
+    __wg_size_limits&
+    __set_rounding_mode(__wg_rounding __rounding_mode)
+    {
+        __rounding = __rounding_mode;
+        return *this;
+    }
+
+    // A cap applied on GPUs with AdaptiveCpp only. AdaptiveCpp has no query of the work-group size limit of a kernel,
+    // and its kernels compiled ahead of time for NVIDIA GPUs have no launch bounds: a launch of more work-items than
+    // the registers of a multiprocessor allow (65536 registers, e.g. 1024 work-items of a kernel needing more than 64
+    // registers) fails, and the failure is not reported. 256 work-items leave up to 255 registers per work-item, the
+    // most a kernel can use there, so such a launch fits whatever the user functors and value types are.
+    __wg_size_limits&
+    __set_acpp_gpu_cap(std::size_t __cap_value)
+    {
+        __acpp_gpu_cap = __cap_value;
+        return *this;
+    }
+
+    std::size_t
+    __get_cap() const
+    {
+        return __cap;
+    }
+
+    __wg_rounding
+    __get_rounding_mode() const
+    {
+        return __rounding;
+    }
+
+    std::size_t
+    __get_acpp_gpu_cap() const
+    {
+        return __acpp_gpu_cap;
+    }
+
+  private:
+    std::size_t __cap = {};
+    __wg_rounding __rounding = __wg_rounding::__none;
+    std::size_t __acpp_gpu_cap = std::numeric_limits<std::size_t>::max();
+};
 
 // The sub-group sizes supported by the device; the list may be empty and is not guaranteed to be sorted
 inline std::vector<std::size_t>
@@ -144,9 +203,8 @@ __has_device_scope_atomics([[maybe_unused]] sycl::device __device)
 //-----------------------------------------------------------------------------
 
 inline std::size_t
-__kernel_work_group_size(const sycl::queue& __q, const sycl::kernel& __kernel)
+__kernel_work_group_size(const sycl::device& __device, const sycl::kernel& __kernel)
 {
-    const sycl::device& __device = __q.get_device();
 #if _ONEDPL_SYCL2020_KERNEL_DEVICE_API_PRESENT
     return __kernel.template get_info<sycl::info::kernel_device_specific::work_group_size>(__device);
 #else
@@ -158,7 +216,7 @@ inline std::uint32_t
 __kernel_sub_group_size(const sycl::queue& __q, const sycl::kernel& __kernel)
 {
     const sycl::device& __device = __q.get_device();
-    [[maybe_unused]] const ::std::size_t __wg_size = __kernel_work_group_size(__q, __kernel);
+    [[maybe_unused]] const ::std::size_t __wg_size = __kernel_work_group_size(__device, __kernel);
     const ::std::uint32_t __sg_size =
 #if _ONEDPL_SYCL2020_KERNEL_DEVICE_API_PRESENT
         __kernel.template get_info<sycl::info::kernel_device_specific::max_sub_group_size>(
@@ -175,6 +233,32 @@ __kernel_sub_group_size(const sycl::queue& __q, const sycl::kernel& __kernel)
     return __sg_size;
 }
 //-----------------------------------------------------------------------------
+
+// The work-group size of an algorithm: the device limit, then the cap and the other limits of the algorithm, then
+// the limits of the given compiled kernels, rounded down as requested. 0 means that no work-group size satisfies the
+// limits (e.g., one work-item needs more SLM than the device has).
+template <typename... _Kernels>
+std::size_t
+__select_work_group_size(const sycl::device& __device, const __wg_size_limits& __limits, const _Kernels&... __kernels)
+{
+    std::size_t __wg_size = std::min(__max_work_group_size(__device), __limits.__get_cap());
+#if _ONEDPL_ACPP_VERSION
+    if (__device.is_gpu())
+        __wg_size = std::min(__wg_size, __limits.__get_acpp_gpu_cap());
+#endif
+
+    // A kernel may support fewer work-items per work-group than the device, e.g. by the registers it needs
+    if constexpr (sizeof...(_Kernels) > 0)
+        __wg_size = std::min({__wg_size, __kernel_work_group_size(__device, __kernels)...});
+
+    if (__limits.__get_rounding_mode() == __wg_rounding::__sub_group_multiple)
+    {
+        const std::size_t __max_sg_size = __max_sub_group_size(__device);
+        if (__max_sg_size > 0)
+            __wg_size -= __wg_size % __max_sg_size;
+    }
+    return __wg_size;
+}
 
 } // namespace __internal
 
@@ -339,7 +423,8 @@ __print_device_debug_info(const sycl::queue& __q, size_t __wg_size = 0, size_t _
     std::cout << " > max compute units:   "
               << (__max_cu ? __max_cu : oneapi::dpl::__internal::__max_compute_units(__q.get_device())) << ::std::endl;
     std::cout << " > max work-group size: "
-              << (__wg_size ? __wg_size : oneapi::dpl::__internal::__max_work_group_size(__q)) << ::std::endl;
+              << (__wg_size ? __wg_size : oneapi::dpl::__internal::__max_work_group_size(__q.get_device()))
+              << ::std::endl;
 }
 #else
 inline void
