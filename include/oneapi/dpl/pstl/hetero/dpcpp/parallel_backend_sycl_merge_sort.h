@@ -214,15 +214,29 @@ struct __merge_sort_leaf_submitter<__internal::__optional_kernel_name<_LeafSortN
 {
     template <typename _Range, typename _LeafSorter>
     sycl::event
-    operator()(sycl::queue& __q, _Range& __rng, _LeafSorter& __leaf_sorter) const
+    operator()(sycl::queue& __q, _Range& __rng, _LeafSorter& __leaf_sorter
+#if _ONEDPL_COMPILE_KERNEL
+               ,
+               [[maybe_unused]] const sycl::kernel& __precompiled_kernel
+#endif
+    ) const
     {
-        return __q.submit([&__rng, &__leaf_sorter](sycl::handler& __cgh) {
+        return __q.submit([&__rng, &__leaf_sorter
+#if _ONEDPL_COMPILE_KERNEL
+                           ,
+                           &__precompiled_kernel
+#endif
+        ](sycl::handler& __cgh) {
             oneapi::dpl::__ranges::__require_access(__cgh, __rng);
             auto __storage_acc = __leaf_sorter.create_storage_accessor(__cgh);
             const std::uint32_t __wg_count = oneapi::dpl::__internal::__dpl_ceiling_div(
                 oneapi::dpl::__ranges::__size(__rng), __leaf_sorter.__process_size);
             const sycl::nd_range<1> __nd_range(sycl::range<1>(__wg_count * __leaf_sorter.__workgroup_size),
                                                sycl::range<1>(__leaf_sorter.__workgroup_size));
+#if _ONEDPL_COMPILE_KERNEL && _ONEDPL_SYCL2020_KERNEL_BUNDLE_PRESENT
+            // The kernel compiled for the query of its work-group size limit, not compiled again
+            __cgh.use_kernel_bundle(__precompiled_kernel.get_kernel_bundle());
+#endif
             __cgh.parallel_for<_LeafSortName...>(
                 __nd_range, [=](sycl::nd_item<1> __item) { __leaf_sorter.sort(__item, __storage_acc); });
         });
@@ -687,7 +701,12 @@ class __sort_copy_back_kernel;
 template <typename _CustomName, typename _IndexT, typename _Range, typename _Compare, typename _LeafSorter>
 sycl::event
 __merge_sort(sycl::queue& __q, _Range&& __rng, _Compare __comp, _LeafSorter& __leaf_sorter,
-             __merge_sort_scratch_holder& __holder)
+             __merge_sort_scratch_holder& __holder
+#if _ONEDPL_COMPILE_KERNEL
+             ,
+             const sycl::kernel& __precompiled_kernel
+#endif
+)
 {
     using _Tp = oneapi::dpl::__internal::__value_t<_Range>;
 
@@ -707,7 +726,12 @@ __merge_sort(sycl::queue& __q, _Range&& __rng, _Compare __comp, _LeafSorter& __l
            "Leaf size must be a power of 2");
 
     // 1. Perform sorting of the leaves of the merge sort tree
-    sycl::event __event_leaf_sort = __merge_sort_leaf_submitter<_LeafSortKernel>()(__q, __rng, __leaf_sorter);
+    sycl::event __event_leaf_sort = __merge_sort_leaf_submitter<_LeafSortKernel>()(__q, __rng, __leaf_sorter
+#if _ONEDPL_COMPILE_KERNEL
+                                                                                   ,
+                                                                                   __precompiled_kernel
+#endif
+    );
 
     // 2. Merge sorting
     oneapi::dpl::__par_backend_hetero::__buffer<_Tp> __temp(oneapi::dpl::__ranges::__size(__rng));
@@ -788,7 +812,12 @@ __submit_selecting_leaf(sycl::queue& __q, _Range&& __rng, _Compare __comp, __mer
     __wg_size = oneapi::dpl::__internal::__dpl_bit_floor(__wg_size);
 
     _Leaf __leaf(__rng, __comp, __data_per_workitem, __wg_size);
-    return __merge_sort<_CustomName, _IndexT>(__q, std::forward<_Range>(__rng), __comp, __leaf, __holder);
+    return __merge_sort<_CustomName, _IndexT>(__q, std::forward<_Range>(__rng), __comp, __leaf, __holder
+#if _ONEDPL_COMPILE_KERNEL
+                                              ,
+                                              __precompiled_kernel_leaf_sort
+#endif
+    );
 }
 
 template <typename _ExecutionPolicy, typename _Range, typename _Compare>
