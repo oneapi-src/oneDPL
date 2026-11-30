@@ -106,6 +106,13 @@ main()
     run_test<sycl::usm::alloc::shared, NonTrivialValueType, NonTrivialBinaryOperation>();
     run_test<sycl::usm::alloc::device, NonTrivialValueType, NonTrivialBinaryOperation>();
 
+    // Run tests with non-trivially-copyable value types large enough to make the local memory a limit of the
+    // work-group size (USM shared memory and sycl::buffer)
+    using SizedValueType160 = sized_arith_device_copyable<160>;
+    run_test<sycl::usm::alloc::shared, SizedValueType160, std::plus<SizedValueType160>>();
+    using SizedValueType256 = sized_arith_device_copyable<256>;
+    run_test<sycl::usm::alloc::shared, SizedValueType256, std::plus<SizedValueType256>>();
+
 #endif // TEST_DPCPP_BACKEND_PRESENT
 
     return TestUtils::done(TEST_DPCPP_BACKEND_PRESENT);
