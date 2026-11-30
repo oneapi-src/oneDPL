@@ -1805,8 +1805,9 @@ __parallel_reduce_by_segment_fallback(oneapi::dpl::__internal::__device_backend_
                                                    oneapi::dpl::__ranges::views::all_write(__idx));
 
     // use work group size adjusted to shared local memory as the maximum segment size.
-    std::size_t __wgroup_size =
-        oneapi::dpl::__internal::__slm_adjusted_work_group_size(__q_local, sizeof(__key_type) + sizeof(__val_type));
+    const std::size_t __wgroup_size = std::min(oneapi::dpl::__internal::__max_work_group_size(__q_local),
+                                               oneapi::dpl::__internal::__local_mem_work_group_size(
+                                                   __q_local.get_device(), sizeof(__key_type) + sizeof(__val_type)));
 
     // element is copied if it is the 0th element (marks beginning of first segment), is in an index
     // evenly divisible by wg size (ensures segments are not long), or has a key not equal to the

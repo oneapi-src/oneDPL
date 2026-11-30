@@ -79,13 +79,13 @@ __local_mem_size(const sycl::device& __device)
     return __device.template get_info<sycl::info::device::local_mem_size>() * _Share::num / _Share::den;
 }
 
-template <typename _Size>
-_Size
-__slm_adjusted_work_group_size(const sycl::queue& __q, _Size __local_mem_per_wi, _Size __wg_size = 0)
+// The largest work-group size whose work-items, each needing __bytes_per_work_item of local memory, fit the local
+// memory of the device (or only a share of it, as for __local_mem_size)
+template <typename _Share = std::ratio<1>>
+std::size_t
+__local_mem_work_group_size(const sycl::device& __device, std::size_t __bytes_per_work_item)
 {
-    if (__wg_size == 0)
-        __wg_size = __max_work_group_size(__q);
-    return std::min<_Size>(__local_mem_size(__q.get_device()) / __local_mem_per_wi, __wg_size);
+    return __local_mem_size<_Share>(__device) / __bytes_per_work_item;
 }
 
 // The sub-group sizes supported by the device; the list may be empty and is not guaranteed to be sorted

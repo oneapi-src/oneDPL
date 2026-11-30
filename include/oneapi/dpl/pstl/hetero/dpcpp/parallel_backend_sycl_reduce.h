@@ -456,7 +456,8 @@ __parallel_transform_reduce_async(oneapi::dpl::__internal::__device_backend_tag,
     // Pessimistically double the memory requirement to take into account memory used by compiled kernel.
     // TODO: find a way to generalize getting of reliable work-group size.
     std::size_t __work_group_size =
-        oneapi::dpl::__internal::__slm_adjusted_work_group_size(__q_local, static_cast<std::size_t>(sizeof(_Tp) * 2));
+        std::min(oneapi::dpl::__internal::__max_work_group_size(__q_local),
+                 oneapi::dpl::__internal::__local_mem_work_group_size(__q_local.get_device(), sizeof(_Tp) * 2));
 
     // Limit work-group size to __max_work_group_size for performance on GPUs. Empirically tested.
     __work_group_size = std::min(__work_group_size, __max_work_group_size);

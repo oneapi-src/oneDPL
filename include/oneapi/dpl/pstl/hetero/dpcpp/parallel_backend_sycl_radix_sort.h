@@ -708,8 +708,9 @@ struct __parallel_multi_group_radix_sort
         const std::size_t __n = __in_rng.size();
 
         using _CounterType = std::uint64_t;
-        std::size_t __wg_size_count = oneapi::dpl::__internal::__slm_adjusted_work_group_size(
-            __q, sizeof(_CounterType) * __radix_states, std::size_t(128));
+        std::size_t __wg_size_count =
+            std::min(std::size_t(128), oneapi::dpl::__internal::__local_mem_work_group_size(
+                                           __q.get_device(), sizeof(_CounterType) * __radix_states));
         // work-group size must be a power of 2 because of the tree reduction
         __wg_size_count =
             sycl::max(oneapi::dpl::__internal::__dpl_bit_floor(__wg_size_count), std::size_t(__radix_states));

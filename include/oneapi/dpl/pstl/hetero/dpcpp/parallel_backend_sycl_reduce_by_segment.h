@@ -150,8 +150,8 @@ __parallel_reduce_by_segment_fallback_with_group_algorithms(sycl::queue& __q, _R
 
     // adjust __wgroup_size according to local memory limit. Double the requirement on __val_type due to sycl group algorithm's use
     // of SLM.
-    __wgroup_size = oneapi::dpl::__internal::__slm_adjusted_work_group_size(
-        __q, sizeof(__key_type) + 2 * sizeof(__val_type), __wgroup_size);
+    __wgroup_size = std::min(__wgroup_size, oneapi::dpl::__internal::__local_mem_work_group_size(
+                                                __q.get_device(), sizeof(__key_type) + 2 * sizeof(__val_type)));
 
 #if _ONEDPL_COMPILE_KERNEL
     auto __seg_reduce_count_kernel =
