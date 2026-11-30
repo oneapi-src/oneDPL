@@ -22,6 +22,10 @@
 
 #include "support/utils.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
 #if  !defined(_PSTL_TEST_COPY) && !defined(_PSTL_TEST_COPY_N) && !defined(_PSTL_TEST_MOVE)
 #define _PSTL_TEST_COPY
 #define _PSTL_TEST_COPY_N
@@ -29,6 +33,31 @@
 #endif
 
 using namespace TestUtils;
+
+// A trivially copyable value type of a given size: parallel_for did not compile for multiples of 256 bytes (#2936)
+template <std::size_t Bytes>
+struct SizedValue
+{
+    std::uint8_t v[Bytes];
+
+    SizedValue() = default;
+    explicit SizedValue(std::size_t x)
+    {
+        for (std::size_t k = 0; k < Bytes; ++k)
+            v[k] = static_cast<std::uint8_t>(x + k);
+    }
+
+    friend bool
+    operator==(const SizedValue& a, const SizedValue& b)
+    {
+        for (std::size_t k = 0; k < Bytes; ++k)
+        {
+            if (a.v[k] != b.v[k])
+                return false;
+        }
+        return true;
+    }
+};
 
 template <typename T>
 struct run_copy
@@ -123,11 +152,14 @@ struct run_move<Wrapper<T>>
 
 template <typename T, typename Convert>
 void
-test(T trash, Convert convert)
+test(T trash, Convert convert, std::size_t max_size = std::numeric_limits<std::size_t>::max())
 {
     // Try sequences of various lengths.
     for (size_t n : TestUtils::get_pattern_for_test_sizes())
     {
+        if (n > max_size)
+            break;
+
         // count is number of output elements, plus a handful
         // more for sake of detecting buffer overruns.
         Sequence<T> in(n, [&](size_t k) -> T {
@@ -168,6 +200,10 @@ main()
 
     test<std::uint16_t>(42, [](size_t j) { return std::uint16_t(j); });
     test<std::uint8_t>(42, [](size_t j) { return std::uint8_t(j); });
+
+    // Value types of 256 * k bytes, in shorter sequences to keep the memory use small
+    test<SizedValue<256>>(SizedValue<256>(666), [](size_t j) { return SizedValue<256>(j); }, TestUtils::max_n);
+    test<SizedValue<512>>(SizedValue<512>(666), [](size_t j) { return SizedValue<512>(j); }, TestUtils::max_n);
 
 #if !TEST_DPCPP_BACKEND_PRESENT
     /*TODO: copy support of a class with no default constructor*/
