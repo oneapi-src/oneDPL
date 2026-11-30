@@ -26,6 +26,20 @@ struct test_non_const
     }
 };
 
+#if TEST_DPCPP_BACKEND_PRESENT
+// Orders sized_arith_device_copyable values by their first int
+struct SizedValueLess
+{
+    template <std::size_t Bytes>
+    bool
+    operator()(const TestUtils::sized_arith_device_copyable<Bytes>& a,
+               const TestUtils::sized_arith_device_copyable<Bytes>& b) const
+    {
+        return a.i[0] < b.i[0];
+    }
+};
+#endif // TEST_DPCPP_BACKEND_PRESENT
+
 int main()
 {
     SortTestConfig cfg;
@@ -47,6 +61,12 @@ int main()
 #endif
 
 #if TEST_DPCPP_BACKEND_PRESENT
+    // A non-trivially-copyable value type large enough to make the local memory a limit of the merge sort work-group size
+    using SizedValueType256 = TestUtils::sized_arith_device_copyable<256>;
+    test_sort<SizedValueType256>(SortTestConfig{cfg, "sized_arith_device_copyable<256>, device, custom less"}, sizes,
+                                 Device<4>{}, [](size_t, size_t val) { return SizedValueType256(static_cast<int>(val)); },
+                                 SizedValueLess{});
+
     test_sort<TestUtils::float32_t>(SortTestConfig{cfg, "float, device, custom greater"}, sizes, Device<0>{},
                                     Converter<TestUtils::float32_t>{}, ConstGreater{});
     test_sort<std::uint16_t>(SortTestConfig{cfg, "uint16_t, device, non-const custom less"}, sizes, Device<1>{},
