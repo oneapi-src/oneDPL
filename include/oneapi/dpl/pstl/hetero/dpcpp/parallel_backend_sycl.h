@@ -141,7 +141,12 @@ struct __parallel_transform_scan_dynamic_single_group_submitter<_Inclusive,
     template <typename _InRng, typename _OutRng, typename _InitType, typename _BinaryOperation, typename _UnaryOp>
     sycl::event
     operator()(sycl::queue& __q, _InRng&& __in_rng, _OutRng&& __out_rng, std::size_t __n, _InitType __init,
-               _BinaryOperation __bin_op, _UnaryOp __unary_op, ::std::uint16_t __wg_size)
+               _BinaryOperation __bin_op, _UnaryOp __unary_op, ::std::uint16_t __wg_size
+#if _ONEDPL_COMPILE_KERNEL
+               ,
+               [[maybe_unused]] const sycl::kernel& __precompiled_kernel
+#endif
+    )
     {
         using _ValueType = typename _InitType::__value_type;
 
@@ -152,6 +157,10 @@ struct __parallel_transform_scan_dynamic_single_group_submitter<_Inclusive,
             oneapi::dpl::__ranges::__require_access(__hdl, __in_rng, __out_rng);
 
             auto __lacc = __dpl_sycl::__local_accessor<_ValueType>(sycl::range<1>{__elems_per_wg}, __hdl);
+#if _ONEDPL_COMPILE_KERNEL && _ONEDPL_SYCL2020_KERNEL_BUNDLE_PRESENT
+            // The kernel compiled for the query of its work-group size limit, not compiled again
+            __hdl.use_kernel_bundle(__precompiled_kernel.get_kernel_bundle());
+#endif
             __hdl.parallel_for<_ScanKernelName...>(
                 sycl::nd_range<1>(__wg_size, __wg_size), [=](sycl::nd_item<1> __self_item) {
                     const auto& __group = __self_item.get_group();
@@ -185,7 +194,12 @@ struct __parallel_transform_scan_static_single_group_submitter<_Inclusive, _Elem
     template <typename _InRng, typename _OutRng, typename _InitType, typename _BinaryOperation, typename _UnaryOp>
     sycl::event
     operator()(sycl::queue& __q, _InRng&& __in_rng, _OutRng&& __out_rng, std::size_t __n, _InitType __init,
-               _BinaryOperation __bin_op, _UnaryOp __unary_op)
+               _BinaryOperation __bin_op, _UnaryOp __unary_op
+#if _ONEDPL_COMPILE_KERNEL
+               ,
+               [[maybe_unused]] const sycl::kernel& __precompiled_kernel
+#endif
+    )
     {
         using _ValueType = typename _InitType::__value_type;
 
@@ -196,6 +210,10 @@ struct __parallel_transform_scan_static_single_group_submitter<_Inclusive, _Elem
 
             auto __lacc = __dpl_sycl::__local_accessor<_ValueType>(sycl::range<1>{__elems_per_wg}, __hdl);
 
+#if _ONEDPL_COMPILE_KERNEL && _ONEDPL_SYCL2020_KERNEL_BUNDLE_PRESENT
+            // The kernel compiled for the query of its work-group size limit, not compiled again
+            __hdl.use_kernel_bundle(__precompiled_kernel.get_kernel_bundle());
+#endif
             __hdl.parallel_for<_ScanKernelName...>(
                 sycl::nd_range<1>(_WGSize, _WGSize), [=](sycl::nd_item<1> __self_item) {
                     const auto& __group = __self_item.get_group();
@@ -261,7 +279,12 @@ __parallel_transform_scan_single_group(sycl::queue& __q, _InRng&& __in_rng, _Out
             return __parallel_transform_scan_dynamic_single_group_submitter<
                 _Inclusive::value, __internal::__optional_kernel_name<_DynamicGroupScanKernelName>>()(
                 __q, std::forward<_InRng>(__in_rng), std::forward<_OutRng>(__out_rng), __n, __init, __binary_op,
-                __unary_op, __wg_size);
+                __unary_op, __wg_size
+#if _ONEDPL_COMPILE_KERNEL
+                ,
+                __precompiled_kernel_dynamic_wg_scan
+#endif
+            );
         };
 
     // Specialization for devices that have a max work-group size of 1024
@@ -304,7 +327,12 @@ __parallel_transform_scan_single_group(sycl::queue& __q, _InRng&& __in_rng, _Out
                 _Inclusive::value, __num_elems_per_item, __wg_size,
                 __internal::__optional_kernel_name<_GroupScanKernelName>>()(__q, std::forward<_InRng>(__in_rng),
                                                                             std::forward<_OutRng>(__out_rng), __n,
-                                                                            __init, __binary_op, __unary_op);
+                                                                            __init, __binary_op, __unary_op
+#if _ONEDPL_COMPILE_KERNEL
+                                                                            ,
+                                                                            __precompiled_kernel_static_wg_scan
+#endif
+            );
         };
         if (__n <= 16)
             return __single_group_scan_f(std::integral_constant<::std::uint16_t, 16>{});
