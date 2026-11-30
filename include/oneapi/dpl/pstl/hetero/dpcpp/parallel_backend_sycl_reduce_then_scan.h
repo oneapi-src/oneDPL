@@ -1889,6 +1889,19 @@ class __reduce_then_scan_reduce_kernel;
 template <typename... _Name>
 class __reduce_then_scan_scan_kernel;
 
+// The name of a reduce-then-scan kernel whose work-group size limit is queried. A policy with its own name keeps the
+// name of the kernel; an unnamed kernel of a policy with the default name gets a name made of the types of the kernel,
+// as __kernel_name_generator does, since a kernel without a name cannot be queried.
+template <template <typename...> class _BaseName, typename _ScanOpsTag, typename _CustomName, typename... _Args>
+using __reduce_then_scan_kernel_name =
+#if __SYCL_UNNAMED_LAMBDA__
+    std::conditional_t<__internal::_HasDefaultName<_CustomName>::value,
+                       __internal::__kernel_name_generator<_BaseName, _CustomName, _ScanOpsTag, _Args...>,
+                       _BaseName<_ScanOpsTag, _CustomName>>;
+#else
+    _BaseName<_ScanOpsTag, _CustomName>;
+#endif
+
 template <bool __is_inclusive, bool __is_unique_pattern_v, typename _ScanOpsTag, typename _GenReduceInput,
           typename _ReduceOp, typename _InitType, typename _KernelName>
 struct __parallel_reduce_then_scan_reduce_submitter;
@@ -2479,10 +2492,16 @@ __parallel_transform_reduce_then_scan_impl(
     _Inclusive, _IsUniquePattern, bool __use_subgroup_ops, _StopPosInitState __stop_pos_initial_state,
     sycl::event __prior_event)
 {
-    using _ReduceKernel = oneapi::dpl::__par_backend_hetero::__internal::__kernel_name_provider<
-        __reduce_then_scan_reduce_kernel<_ScanOpsTag, _CustomName>>;
-    using _ScanKernel = oneapi::dpl::__par_backend_hetero::__internal::__kernel_name_provider<
-        __reduce_then_scan_scan_kernel<_ScanOpsTag, _CustomName>>;
+    using _ReduceKernelName = __reduce_then_scan_kernel_name<
+        __reduce_then_scan_reduce_kernel, _ScanOpsTag, _CustomName, std::bool_constant<_Bounded>, _ExtraStorageT,
+        std::decay_t<_InRng>, std::decay_t<_OutRng>, _GenReduceInput, _ReduceOp, _GenScanInput, _ScanInputTransform,
+        _WriteOp, _InitType, _Inclusive, _IsUniquePattern, _StopPosInitState>;
+    using _ScanKernelName = __reduce_then_scan_kernel_name<
+        __reduce_then_scan_scan_kernel, _ScanOpsTag, _CustomName, std::bool_constant<_Bounded>, _ExtraStorageT,
+        std::decay_t<_InRng>, std::decay_t<_OutRng>, _GenReduceInput, _ReduceOp, _GenScanInput, _ScanInputTransform,
+        _WriteOp, _InitType, _Inclusive, _IsUniquePattern, _StopPosInitState>;
+    using _ReduceKernel = oneapi::dpl::__par_backend_hetero::__internal::__optional_kernel_name<_ReduceKernelName>;
+    using _ScanKernel = oneapi::dpl::__par_backend_hetero::__internal::__optional_kernel_name<_ScanKernelName>;
     using _ValueType = typename _InitType::__value_type;
     using oneapi::dpl::__internal::__dpl_ceiling_div;
 
@@ -2501,11 +2520,20 @@ __parallel_transform_reduce_then_scan_impl(
     constexpr std::size_t __wg_size_reduce_then_scan_gpu_cap = 1024;
     constexpr std::size_t __wg_size_reduce_then_scan_cpu_cap = 128;
     // Rounded down to a multiple of the max sub-group size to ensure compatibility with all sub-group sizes
-    const std::uint32_t __work_group_size =
-        static_cast<std::uint32_t>(oneapi::dpl::__internal::__select_work_group_size(
-            __device, oneapi::dpl::__internal::__wg_size_limits(__target_is_gpu ? __wg_size_reduce_then_scan_gpu_cap
-                                                                                : __wg_size_reduce_then_scan_cpu_cap)
-                          .__set_rounding_mode(oneapi::dpl::__internal::__wg_rounding::__sub_group_multiple)));
+    std::uint32_t __work_group_size = static_cast<std::uint32_t>(oneapi::dpl::__internal::__select_work_group_size(
+        __device, oneapi::dpl::__internal::__wg_size_limits(__target_is_gpu ? __wg_size_reduce_then_scan_gpu_cap
+                                                                            : __wg_size_reduce_then_scan_cpu_cap)
+                      .__set_rounding_mode(oneapi::dpl::__internal::__wg_rounding::__sub_group_multiple)));
+#if _ONEDPL_COMPILE_KERNEL
+    // The kernels may support fewer work-items per work-group, e.g. by the registers they need
+    const auto [__precompiled_kernel_reduce_step, __precompiled_kernel_scan_step] =
+        __internal::__kernel_compiler<_ReduceKernelName, _ScanKernelName>::__compile(__q);
+    __work_group_size = static_cast<std::uint32_t>(oneapi::dpl::__internal::__select_work_group_size(
+        __device,
+        oneapi::dpl::__internal::__wg_size_limits(__work_group_size)
+            .__set_rounding_mode(oneapi::dpl::__internal::__wg_rounding::__sub_group_multiple),
+        __precompiled_kernel_reduce_step, __precompiled_kernel_scan_step));
+#endif
 
     // use work groups to match the number of compute units
     const std::uint32_t __max_compute_units = oneapi::dpl::__internal::__max_compute_units(__device);
