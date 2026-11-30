@@ -191,11 +191,10 @@ __parallel_reduce_by_segment_fallback_with_group_algorithms(sycl::queue& __q, _R
         __cgh.use_kernel_bundle(__seg_reduce_count_kernel.get_kernel_bundle());
 #endif
         __cgh.parallel_for<_SegReduceCountKernel>(
-            sycl::nd_range<1>{__n_groups * __wgroup_size, __wgroup_size}, [=](
 #if _ONEDPL_COMPILE_KERNEL && !_ONEDPL_SYCL2020_KERNEL_BUNDLE_PRESENT && _ONEDPL_LIBSYCL_PROGRAM_PRESENT
-                                                                              __seg_reduce_count_kernel,
+            __seg_reduce_count_kernel,
 #endif
-                                                                              sycl::nd_item<1> __item) {
+            sycl::nd_range<1>{__n_groups * __wgroup_size, __wgroup_size}, [=](sycl::nd_item<1> __item) {
                 sycl::group __group = __item.get_group();
                 std::size_t __group_id = __item.get_group(0);
                 std::uint32_t __local_id = __item.get_local_id(0);
