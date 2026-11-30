@@ -85,6 +85,15 @@ run_test()
     test1buffer<alloc_type,
                 test_scan_inplace<ValueType, TestingAlgoritmExclusiveScanExt<2, BinaryOperation, ValueType>>>();
 }
+
+// Only the forms with a binary operation, e.g. for an operation that needs many registers
+template <sycl::usm::alloc alloc_type, typename ValueType, typename BinaryOperation>
+void
+run_test_with_binary_op()
+{
+    test2buffers<alloc_type, test_scan_non_inplace<ValueType, TestingAlgoritmExclusiveScanExt<2, BinaryOperation, ValueType>>>();
+    test1buffer<alloc_type, test_scan_inplace<ValueType, TestingAlgoritmExclusiveScanExt<2, BinaryOperation, ValueType>>>();
+}
 #endif // TEST_DPCPP_BACKEND_PRESENT
 
 int
@@ -112,6 +121,10 @@ main()
     run_test<sycl::usm::alloc::shared, SizedValueType160, std::plus<SizedValueType160>>();
     using SizedValueType256 = sized_arith_device_copyable<256>;
     run_test<sycl::usm::alloc::shared, SizedValueType256, std::plus<SizedValueType256>>();
+
+    // Run tests with a binary operation that needs many registers, which may not fit a work-group of the largest
+    // size of the device (USM shared memory and sycl::buffer)
+    run_test_with_binary_op<sycl::usm::alloc::shared, ValueType, register_heavy<BinaryOperation>>();
 
 #endif // TEST_DPCPP_BACKEND_PRESENT
 
