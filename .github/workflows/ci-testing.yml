@@ -160,7 +160,7 @@ jobs:
             backend: serial
             device_type: HOST
           - os: ubuntu-24.04 # LLVM 18 packages used to build AdaptiveCpp target Ubuntu 24.04.
-            ci_slot: 6
+            ci_slot: 7
             cxx_compiler: acpp
             std: 17
             build_type: release
