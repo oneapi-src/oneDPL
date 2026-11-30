@@ -73,10 +73,66 @@ struct arith_device_copyable
     }
 };
 
+// Device copyable, non-trivially copyable arithmetic wrapper of a given size in bytes, for the algorithms whose resources
+// (e.g., the local memory of a work-group) grow with the size of the value type. All ints of a value hold the same
+// number, so that the type behaves as arith_device_copyable does.
+template <std::size_t Bytes>
+struct sized_arith_device_copyable
+{
+    static_assert(Bytes > 0 && Bytes % sizeof(int) == 0, "The size must be a positive multiple of sizeof(int)");
+    static constexpr std::size_t count = Bytes / sizeof(int);
+
+    int i[count];
+
+    sized_arith_device_copyable() = default;
+    sized_arith_device_copyable(int value)
+    {
+        for (std::size_t k = 0; k < count; ++k)
+            i[k] = value;
+    }
+    // Intentionally user-provided so the type is not trivially copy constructible
+    sized_arith_device_copyable(const sized_arith_device_copyable& other)
+    {
+        for (std::size_t k = 0; k < count; ++k)
+            i[k] = other.i[k];
+    }
+    sized_arith_device_copyable&
+    operator=(const sized_arith_device_copyable&) = default;
+
+    friend sized_arith_device_copyable
+    operator+(const sized_arith_device_copyable& a, const sized_arith_device_copyable& b)
+    {
+        sized_arith_device_copyable result;
+        for (std::size_t k = 0; k < count; ++k)
+            result.i[k] = a.i[k] + b.i[k];
+        return result;
+    }
+    friend bool
+    operator==(const sized_arith_device_copyable& a, const sized_arith_device_copyable& b)
+    {
+        for (std::size_t k = 0; k < count; ++k)
+        {
+            if (a.i[k] != b.i[k])
+                return false;
+        }
+        return true;
+    }
+    friend bool
+    operator!=(const sized_arith_device_copyable& a, const sized_arith_device_copyable& b)
+    {
+        return !(a == b);
+    }
+};
+
 } // namespace TestUtils
 
 template <>
 struct sycl::is_device_copyable<TestUtils::arith_device_copyable> : std::true_type
+{
+};
+
+template <std::size_t Bytes>
+struct sycl::is_device_copyable<TestUtils::sized_arith_device_copyable<Bytes>> : std::true_type
 {
 };
 
