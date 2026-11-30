@@ -2519,11 +2519,14 @@ __parallel_transform_reduce_then_scan_impl(
     // Empirically derived caps of the work-group size based upon the target
     constexpr std::size_t __wg_size_reduce_then_scan_gpu_cap = 1024;
     constexpr std::size_t __wg_size_reduce_then_scan_cpu_cap = 128;
+    // The reduce kernel needs about 70 registers per work-item on NVIDIA GPUs, more than 1024 work-items allow
+    constexpr std::size_t __wg_size_reduce_then_scan_acpp_gpu_cap = 256;
     // Rounded down to a multiple of the max sub-group size to ensure compatibility with all sub-group sizes
     std::uint32_t __work_group_size = static_cast<std::uint32_t>(oneapi::dpl::__internal::__select_work_group_size(
         __device, oneapi::dpl::__internal::__wg_size_limits(__target_is_gpu ? __wg_size_reduce_then_scan_gpu_cap
                                                                             : __wg_size_reduce_then_scan_cpu_cap)
-                      .__set_rounding_mode(oneapi::dpl::__internal::__wg_rounding::__sub_group_multiple)));
+                      .__set_rounding_mode(oneapi::dpl::__internal::__wg_rounding::__sub_group_multiple)
+                      .__set_acpp_gpu_cap(__wg_size_reduce_then_scan_acpp_gpu_cap)));
 #if _ONEDPL_COMPILE_KERNEL
     // The kernels may support fewer work-items per work-group, e.g. by the registers they need
     const auto [__precompiled_kernel_reduce_step, __precompiled_kernel_scan_step] =
