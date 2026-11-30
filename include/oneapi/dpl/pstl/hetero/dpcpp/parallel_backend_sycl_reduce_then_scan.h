@@ -1949,7 +1949,12 @@ struct __parallel_reduce_then_scan_reduce_submitter<__is_inclusive, __is_unique_
     sycl::event
     operator()(sycl::queue& __q, const sycl::nd_range<1> __nd_range, _InRng&& __in_rng, _TmpStorage& __scratch_storage,
                const sycl::event& __prior_event, const std::uint32_t __inputs_per_item, const std::size_t __block_num,
-               _StopPosStorage& __stop_pos_storage, _StopPosInitState __stop_pos_initial_state) const
+               _StopPosStorage& __stop_pos_storage, _StopPosInitState __stop_pos_initial_state
+#if _ONEDPL_COMPILE_KERNEL
+               ,
+               [[maybe_unused]] const sycl::kernel& __precompiled_kernel
+#endif
+    ) const
     {
         const std::uint32_t __inputs_per_work_group = __inputs_per_item * __work_group_size;
         return __q.submit([&, this](sycl::handler& __cgh) {
@@ -1962,6 +1967,10 @@ struct __parallel_reduce_then_scan_reduce_submitter<__is_inclusive, __is_unique_
             oneapi::dpl::__ranges::__require_access(__cgh, __in_rng);
             auto __temp_acc = __get_accessor(sycl::read_write, __scratch_storage, __cgh); // read for carry-in
             auto __stop_pos_acc = __get_accessor(sycl::write_only, __stop_pos_storage, __cgh);
+#if _ONEDPL_COMPILE_KERNEL && _ONEDPL_SYCL2020_KERNEL_BUNDLE_PRESENT
+            // The kernel compiled for the query of its work-group size limit, not compiled again
+            __cgh.use_kernel_bundle(__precompiled_kernel.get_kernel_bundle());
+#endif
             __cgh.parallel_for<_KernelName...>(__nd_range, [=, *this](sycl::nd_item<1> __ndi)
                     [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_reduce_then_scan_req_sg_sz_device())]] {
                 const __dpl_sycl::__sub_group __sub_group = __ndi.get_sub_group();
@@ -2196,7 +2205,12 @@ struct __parallel_reduce_then_scan_scan_submitter<_Bounded, __is_inclusive, __is
     sycl::event
     operator()(sycl::queue& __q, const sycl::nd_range<1> __nd_range, _InRng&& __in_rng, _OutRng&& __out_rng,
                _TmpStorage& __scratch_storage, const sycl::event& __prior_event, const std::uint32_t __inputs_per_item,
-               const std::size_t __block_num, _StopPosStorage& __stop_pos_storage) const
+               const std::size_t __block_num, _StopPosStorage& __stop_pos_storage
+#if _ONEDPL_COMPILE_KERNEL
+               ,
+               [[maybe_unused]] const sycl::kernel& __precompiled_kernel
+#endif
+    ) const
     {
         // Size-independent, host-computed inputs-per-work-item; see the reduce submitter for why it is passed in
         // rather than re-derived on the device.
@@ -2225,6 +2239,10 @@ struct __parallel_reduce_then_scan_scan_submitter<_Bounded, __is_inclusive, __is
             auto __res_acc = __get_result_accessor(sycl::write_only, __scratch_storage, __cgh, __dpl_sycl::__no_init{});
             auto __stop_pos_acc = __get_accessor(sycl::read_write, __stop_pos_storage, __cgh);
 
+#if _ONEDPL_COMPILE_KERNEL && _ONEDPL_SYCL2020_KERNEL_BUNDLE_PRESENT
+            // The kernel compiled for the query of its work-group size limit, not compiled again
+            __cgh.use_kernel_bundle(__precompiled_kernel.get_kernel_bundle());
+#endif
             __cgh.parallel_for<_KernelName...>(__nd_range, [=, *this](sycl::nd_item<1> __ndi)
                     [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_reduce_then_scan_req_sg_sz_device())]] {
                 _ScanOpsTag __comm_scan_tag = __comm_handler.__get_tag_with_workspace(__comm_acc_or_placeholder);
@@ -2700,10 +2718,20 @@ __parallel_transform_reduce_then_scan_impl(
         auto __kernel_nd_range = sycl::nd_range<1>(__global_range, __local_range);
         // 1. Reduce step - Reduce assigned input per sub-group, compute and apply intra-wg carries, and write to global memory.
         __prior_event = __reduce_submitter(__q, __kernel_nd_range, __input, __result_and_scratch, __prior_event,
-                                           __inputs_per_item, __b, __stop_pos_storage, __stop_pos_initial_state);
+                                           __inputs_per_item, __b, __stop_pos_storage, __stop_pos_initial_state
+#if _ONEDPL_COMPILE_KERNEL
+                                           ,
+                                           __precompiled_kernel_reduce_step
+#endif
+        );
         // 2. Scan step - Compute intra-wg carries, determine sub-group carry-ins, and perform full input block scan.
         __prior_event = __scan_submitter(__q, __kernel_nd_range, __input, __out_rng, __result_and_scratch,
-                                         __prior_event, __inputs_per_item, __b, __stop_pos_storage);
+                                         __prior_event, __inputs_per_item, __b, __stop_pos_storage
+#if _ONEDPL_COMPILE_KERNEL
+                                         ,
+                                         __precompiled_kernel_scan_step
+#endif
+        );
         __inputs_remaining -= std::min(__inputs_remaining, __block_size);
     }
 
