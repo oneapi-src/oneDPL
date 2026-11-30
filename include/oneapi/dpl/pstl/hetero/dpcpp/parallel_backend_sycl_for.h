@@ -43,7 +43,7 @@ template <typename... _Ranges>
 class __pfor_params
 {
     using _ValueTypes = std::tuple<oneapi::dpl::__internal::__value_t<_Ranges>...>;
-    constexpr static std::uint8_t __min_type_size = oneapi::dpl::__internal::__min_nested_type_size<_ValueTypes>::value;
+    constexpr static std::size_t __min_type_size = oneapi::dpl::__internal::__min_nested_type_size<_ValueTypes>::value;
     // Empirically determined 'bytes-in-flight' to maximize bandwidth utilization
     constexpr static std::uint8_t __bytes_per_item = 16;
     // Maximum size supported by compilers to generate vector instructions
@@ -54,9 +54,11 @@ class __pfor_params
         (std::is_fundamental_v<oneapi::dpl::__internal::__value_t<_Ranges>> && ...) && __min_type_size < 4;
     // Vectorize for small types, so we generate 128-byte load / stores in a sub-group
     constexpr static std::uint8_t __vector_size =
-        __can_vectorize ? oneapi::dpl::__internal::__dpl_ceiling_div(__max_vector_size, __min_type_size) : 1;
+        __can_vectorize
+            ? static_cast<std::uint8_t>(oneapi::dpl::__internal::__dpl_ceiling_div(__max_vector_size, __min_type_size))
+            : 1;
     constexpr static std::uint8_t __iters_per_item =
-        std::max<std::uint8_t>(1, __bytes_per_item / (__min_type_size * __vector_size));
+        static_cast<std::uint8_t>(std::max<std::size_t>(1, __bytes_per_item / (__min_type_size * __vector_size)));
 };
 
 struct __pfor_params_simple
