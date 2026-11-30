@@ -14,8 +14,7 @@ New Features
 ------------
 - Added experimental ``batched_stable_sort`` and ``batched_stable_sort_by_key`` algorithms in the
   ``oneapi::dpl::experimental::kt::gpu`` namespace, which independently sort each of a batch of equally sized,
-  contiguous segments in a single call. Work-group resident merge sort, work-group resident radix sort, and multi
-  work-group radix sort configurations are provided and selected at compile time.
+  contiguous segments in a single call.
 - Improved performance of ``remove``, ``remove_if``, and ``unique`` algorithms when used with device policies.
 - Improved performance of ``shift_left`` and ``shift_right`` algorithms with small shift values
   when used with device policies.
