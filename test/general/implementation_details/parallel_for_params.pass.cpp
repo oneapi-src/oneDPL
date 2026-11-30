@@ -7,11 +7,6 @@
 //
 //===------------------------------------------------------===//
 
-// Checks of oneapi::dpl::__par_backend_hetero::__pfor_params, the vector size and the iterations per work-item of
-// __parallel_for, for value types of any size. The smallest value type size was kept in 8 bits: a multiple of
-// 256 bytes wrapped to 0 and did not compile, the other sizes above 255 bytes got too many iterations per work-item
-// (#2936).
-
 #include "support/test_config.h"
 
 #include <oneapi/dpl/execution>
