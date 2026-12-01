@@ -66,9 +66,9 @@ struct __binhash_SLM_wrapper
         : __slm_mem(__slm_mem_)
     {
         //initialize __slm_memory
-        const std::size_t __gSize = __self_item.get_local_range()[0];
-        const std::size_t __size = __bin_hash.__boundaries.size();
-        for (std::size_t __i = __self_item.get_local_id(0); __i < __size; __i += __gSize)
+        const std::uint32_t __gSize = __self_item.get_local_range()[0];
+        const std::uint32_t __size = __bin_hash.__boundaries.size();
+        for (std::uint32_t __i = __self_item.get_local_id(0); __i < __size; __i += __gSize)
         {
             __slm_mem[__i] = __bin_hash.__boundaries[__i];
         }
@@ -148,8 +148,7 @@ void
 __clear_wglocal_histograms(const _HistAccessor& __local_histogram, const _OffsetT& __offset, _Size __num_bins,
                            const sycl::nd_item<1>& __self_item)
 {
-    using _BinUint_t =
-        ::std::conditional_t<(sizeof(_Size) >= sizeof(::std::uint32_t)), ::std::uint64_t, ::std::uint32_t>;
+    using _BinUint_t = std::conditional_t<(sizeof(_Size) >= sizeof(std::uint32_t)), std::uint64_t, std::uint32_t>;
     const _BinUint_t __gSize = __self_item.get_local_range()[0];
     for (_BinUint_t __i = __self_item.get_local_id(0); __i < __num_bins; __i += __gSize)
     {
