@@ -66,19 +66,11 @@ struct __binhash_SLM_wrapper
         : __slm_mem(__slm_mem_)
     {
         //initialize __slm_memory
-        ::std::uint32_t __gSize = __self_item.get_local_range()[0];
-        ::std::uint32_t __self_lidx = __self_item.get_local_id(0);
-        auto __size = __bin_hash.__boundaries.size();
-        ::std::uint8_t __factor = oneapi::dpl::__internal::__dpl_ceiling_div(__size, __gSize);
-        ::std::uint8_t __k = 0;
-        for (; __k < __factor - 1; ++__k)
+        const std::size_t __gSize = __self_item.get_local_range()[0];
+        const std::size_t __size = __bin_hash.__boundaries.size();
+        for (std::size_t __i = __self_item.get_local_id(0); __i < __size; __i += __gSize)
         {
-            __slm_mem[__gSize * __k + __self_lidx] = __bin_hash.__boundaries[__gSize * __k + __self_lidx];
-        }
-        // residual
-        if (__gSize * __k + __self_lidx < __size)
-        {
-            __slm_mem[__gSize * __k + __self_lidx] = __bin_hash.__boundaries[__gSize * __k + __self_lidx];
+            __slm_mem[__i] = __bin_hash.__boundaries[__i];
         }
     }
 
@@ -158,19 +150,10 @@ __clear_wglocal_histograms(const _HistAccessor& __local_histogram, const _Offset
 {
     using _BinUint_t =
         ::std::conditional_t<(sizeof(_Size) >= sizeof(::std::uint32_t)), ::std::uint64_t, ::std::uint32_t>;
-    _BinUint_t __gSize = __self_item.get_local_range()[0];
-    ::std::uint32_t __self_lidx = __self_item.get_local_id(0);
-    ::std::uint8_t __factor = oneapi::dpl::__internal::__dpl_ceiling_div(__num_bins, __gSize);
-    ::std::uint8_t __k = 0;
-
-    for (; __k < __factor - 1; ++__k)
+    const _BinUint_t __gSize = __self_item.get_local_range()[0];
+    for (_BinUint_t __i = __self_item.get_local_id(0); __i < __num_bins; __i += __gSize)
     {
-        __local_histogram[__offset + __gSize * __k + __self_lidx] = 0;
-    }
-    // residual
-    if (__gSize * __k + __self_lidx < __num_bins)
-    {
-        __local_histogram[__offset + __gSize * __k + __self_lidx] = 0;
+        __local_histogram[__offset + __i] = 0;
     }
     sycl::group_barrier(__self_item.get_group());
 }
@@ -210,7 +193,7 @@ struct __histogram_general_local_atomics_submitter<__iters_per_work_item,
                const _BinHashMgr& __binhash_manager)
     {
         const std::size_t __n = oneapi::dpl::__ranges::__size(__input);
-        const std::uint16_t __num_bins = oneapi::dpl::__ranges::__size(__bins);
+        const std::uint32_t __num_bins = oneapi::dpl::__ranges::__size(__bins);
         using _local_histogram_type = std::uint32_t;
         using _bin_type = oneapi::dpl::__internal::__value_t<_Range2>;
         using _extra_memory_type = typename _BinHashMgr::_extra_memory_type;
@@ -280,7 +263,7 @@ struct __histogram_general_local_atomics_submitter<__iters_per_work_item,
 
                     // Merge SLM histogram copies into global output via atomic add per bin.
                     // Iterate strided so all bins are covered when __num_bins exceeds work-group size.
-                    for (std::uint16_t __bin = __self_lidx; __bin < __num_bins; __bin += __work_group_size)
+                    for (std::uint32_t __bin = __self_lidx; __bin < __num_bins; __bin += __work_group_size)
                     {
                         _local_histogram_type __merged = 0;
                         const std::uint32_t __base = __bin * __num_slm_copies;
