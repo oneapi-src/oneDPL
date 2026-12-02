@@ -234,7 +234,7 @@ struct __histogram_general_local_atomics_submitter<__iters_per_work_item,
                         if (__seg_start + __work_group_size * __iters_per_work_item < __n)
                         {
                             _ONEDPL_PRAGMA_UNROLL
-                            for (std::uint8_t __idx = 0; __idx < __iters_per_work_item; ++__idx)
+                            for (std::uint32_t __idx = 0; __idx < __iters_per_work_item; ++__idx)
                             {
                                 __accum_local_atomics_iter<_atomic_address_space>(
                                     __input[__seg_start + __idx * __work_group_size + __self_lidx], __local_histogram,
@@ -244,7 +244,7 @@ struct __histogram_general_local_atomics_submitter<__iters_per_work_item,
                         else
                         {
                             _ONEDPL_PRAGMA_UNROLL
-                            for (std::uint8_t __idx = 0; __idx < __iters_per_work_item; ++__idx)
+                            for (std::uint32_t __idx = 0; __idx < __iters_per_work_item; ++__idx)
                             {
                                 std::size_t __val_idx = __seg_start + __idx * __work_group_size + __self_lidx;
                                 if (__val_idx < __n)
