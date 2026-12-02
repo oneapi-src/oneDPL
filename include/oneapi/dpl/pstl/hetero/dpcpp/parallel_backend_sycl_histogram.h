@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 
 #include "sycl_defs.h"
@@ -38,6 +39,11 @@ namespace dpl
 {
 namespace __par_backend_hetero
 {
+
+
+// Strided loops over the bins step past the last bin by less than a work-group size (a std::uint16_t)
+static_assert(oneapi::dpl::__internal::__max_num_bins + std::numeric_limits<std::uint16_t>::max() <=
+              std::numeric_limits<oneapi::dpl::__internal::__bin_count_t>::max());
 
 template <typename _Range>
 struct __custom_boundary_range_binhash
