@@ -584,9 +584,9 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         using _StorageUnit = std::conditional_t<(alignof(_Acc) > alignof(_Size)), _Acc, _Size>;
         const std::uint32_t __segment_slots =
             oneapi::dpl::__internal::__dpl_ceiling_div(__num_units * sizeof(_Size), sizeof(_StorageUnit));
-        const std::size_t __partial_slots =
+        const std::size_t __head_tail_slots =
             oneapi::dpl::__internal::__dpl_ceiling_div(2 * __num_units * sizeof(_Acc), sizeof(_StorageUnit));
-        __device_storage<_StorageUnit> __units_storage(__q, __segment_slots + __partial_slots);
+        __device_storage<_StorageUnit> __units_storage(__q, __segment_slots + __head_tail_slots);
 
         // First kernel, with or without in-group combining: separate so the latter sets up no local memory
         auto __pieces = [&](auto __in_work_group_tag) {
@@ -1208,7 +1208,7 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
 
         sycl::event __event = __q.submit([&](sycl::handler& __cgh) {
             oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
-            __dpl_sycl::__local_accessor<_Acc> __loc_partials_acc(sycl::range<1>(__num_sub_groups), __cgh);
+            __dpl_sycl::__local_accessor<_Acc> __loc_sub_group_partials_acc(sycl::range<1>(__num_sub_groups), __cgh);
 
             __cgh.parallel_for<_Name...>(
                 sycl::nd_range<1>(sycl::range<1>(std::size_t(__num_segments) * __work_group_size),
@@ -1258,7 +1258,7 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
                     if (__num_active_sub_groups > 1)
                     {
                         if (__active > 0 && __sg.get_local_linear_id() == 0)
-                            __loc_partials_acc[__sg_id] = __acc;
+                            __loc_sub_group_partials_acc[__sg_id] = __acc;
 
                         sycl::group_barrier(__item.get_group());
 
@@ -1267,7 +1267,7 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
                             const std::uint32_t __lane = __sg.get_local_linear_id();
                             // Inactive lanes read slot 0 to stay in bounds; their values are not used
                             __acc = __reduce_active_lanes<_Acc>(
-                                __sg, __loc_partials_acc[__lane < __num_active_sub_groups ? __lane : 0],
+                                __sg, __loc_sub_group_partials_acc[__lane < __num_active_sub_groups ? __lane : 0],
                                 __num_active_sub_groups, __binary_op);
                         }
                     }
