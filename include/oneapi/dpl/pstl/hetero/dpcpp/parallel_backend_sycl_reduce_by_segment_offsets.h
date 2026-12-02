@@ -362,8 +362,8 @@ struct __segmented_reduce_flat_tuning
     static constexpr std::size_t __max_inputs_per_item = 4 * __min_inputs_per_item;
 
     // Small and tiny inputs, up to these elements per hardware thread, take fewer elements per work-item
-    static constexpr std::size_t __small_input_max_per_thread = 1024;
-    static constexpr std::size_t __tiny_input_max_per_thread = 256;
+    static constexpr std::size_t __small_input_size_max_per_thread = 1024;
+    static constexpr std::size_t __tiny_input_size_max_per_thread = 256;
     static constexpr std::size_t __small_min_inputs_per_item = 8;
     static constexpr std::size_t __tiny_min_inputs_per_item = 4;
 
@@ -384,8 +384,8 @@ struct __segmented_reduce_flat_tuning
     // Min whole vectors for sub-group vector loads; shorter ranges go faster per element (alignment/head/tail cost)
     static constexpr std::size_t __min_vectors = 8;
 
-    // Above this input a work-group combines its pieces in local memory before the second kernel
-    static constexpr std::size_t __piece_store_input_max = std::size_t(1) << 24;
+    // Above this input size a work-group combines its pieces in local memory before the second kernel
+    static constexpr std::size_t __piece_store_input_size_max = std::size_t(1) << 24;
 
     // A piece per hardware thread, elements per work-item within the bounds, at least two work-groups per GPU core
     static __segmented_reduce_flat_geometry
@@ -394,14 +394,15 @@ struct __segmented_reduce_flat_tuning
         std::size_t __work_group_size = __max_work_group(__q);
         const oneapi::dpl::__internal::__device_compute_units __compute_units(__q);
         const std::size_t __min_groups = 2 * __compute_units.__num_xe_cores;
+        const std::size_t __hw_threads = __compute_units.__hw_threads;
 
         const std::size_t __min_inputs =
-            __input_size <= __tiny_input_max_per_thread * __compute_units.__hw_threads    ? __tiny_min_inputs_per_item
-            : __input_size <= __small_input_max_per_thread * __compute_units.__hw_threads ? __small_min_inputs_per_item
-                                                                                          : __min_inputs_per_item;
+            __input_size <= __tiny_input_size_max_per_thread * __hw_threads    ? __tiny_min_inputs_per_item
+            : __input_size <= __small_input_size_max_per_thread * __hw_threads ? __small_min_inputs_per_item
+                                                                               : __min_inputs_per_item;
         const std::size_t __inputs_per_item = std::clamp<std::size_t>(
-            oneapi::dpl::__internal::__dpl_ceiling_div(__input_size, __compute_units.__hw_threads * __sub_group_size),
-            __min_inputs, __max_inputs_per_item);
+            oneapi::dpl::__internal::__dpl_ceiling_div(__input_size, __hw_threads * __sub_group_size), __min_inputs,
+            __max_inputs_per_item);
 
         auto __groups = [__input_size, __inputs_per_item](std::size_t __size) {
             return oneapi::dpl::__internal::__dpl_ceiling_div(__input_size, __inputs_per_item * __size);
@@ -565,7 +566,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         const std::uint32_t __num_pieces = __num_groups * __sub_groups;
 
         // Second-kernel units: work-groups when pieces are combined in local memory, else pieces
-        const bool __combine_in_group = std::size_t(__input_size) > _Tuning::__piece_store_input_max;
+        const bool __combine_in_group = std::size_t(__input_size) > _Tuning::__piece_store_input_size_max;
         const std::uint32_t __num_units = __combine_in_group ? __num_groups : __num_groups * __sub_groups;
         const std::uint32_t __unit_size = __combine_in_group ? __piece_size * __sub_groups : __piece_size;
 
@@ -1066,30 +1067,30 @@ struct __segmented_reduce_group_tuning
 
     // Up to this many elements and segments, a work-group per segment always beats the flat path; positions within a
     // segment then fit in 32 bits
-    static constexpr std::size_t __max_input = std::size_t(1) << 12;
-    static_assert(__max_input <= std::numeric_limits<std::uint32_t>::max());
+    static constexpr std::size_t __max_input_size = std::size_t(1) << 12;
+    static_assert(__max_input_size <= std::numeric_limits<std::uint32_t>::max());
 
     // With fewer segments than __min_segments_beyond, a work-group per segment up to this many elements, in the large
     // work-groups below
-    static constexpr std::size_t __max_few_segments_input = std::size_t(1) << 16;
+    static constexpr std::size_t __max_few_segments_input_size = std::size_t(1) << 16;
 
     // With at least this many segments, a work-group per segment up to this many elements and segments per hardware
     // thread
     static constexpr std::size_t __min_segments_beyond = 16;
-    static constexpr std::size_t __max_inputs_per_thread = 4;
+    static constexpr std::size_t __max_input_size_per_thread = 4;
 
     // A few segments per GPU core on a mid-size input: a work-group per segment saves the flat path's search and
     // second kernel
     static constexpr std::size_t __max_segments_per_core = 40;
-    static constexpr std::size_t __max_mid_inputs_per_thread = 512;
+    static constexpr std::size_t __max_mid_input_size_per_thread = 512;
     static constexpr std::size_t __max_mid_average_length = 4096;
 
     // At least __min_segments_beyond segments of a few thousand elements on average: a work-group per segment beats
-    // the flat path up to this input; the lower bound doubles above a few thousand segments
+    // the flat path up to this input size; the lower bound doubles above a few thousand segments
     static constexpr std::size_t __min_long_average_length = 1024;
     static constexpr std::size_t __max_long_average_length = 16384;
     static constexpr std::size_t __max_short_bound_segments = 4096;
-    static constexpr std::size_t __max_long_average_input = std::size_t(1) << 25;
+    static constexpr std::size_t __max_long_average_input_size = std::size_t(1) << 25;
 
     // Up to this many segments per GPU core of at least this average length, a larger work-group spreads each segment
     // over more work-items while the device would otherwise stay mostly idle; with about as many segments as the device
@@ -1101,26 +1102,26 @@ struct __segmented_reduce_group_tuning
     static bool
     __applies(const sycl::queue& __q, const std::size_t __input_size, const std::size_t __num_segments)
     {
-        if (__input_size <= __max_input && __num_segments <= __max_input)
+        if (__input_size <= __max_input_size && __num_segments <= __max_input_size)
             return true;
         if (__num_segments < __min_segments_beyond)
-            return __input_size <= __max_few_segments_input;
+            return __input_size <= __max_few_segments_input_size;
 
         const std::size_t __min_average =
             __num_segments <= __max_short_bound_segments ? __min_long_average_length : 2 * __min_long_average_length;
         if (__input_size >= __min_average * __num_segments &&
-            __input_size <= __max_long_average_length * __num_segments && __input_size <= __max_long_average_input)
+            __input_size <= __max_long_average_length * __num_segments && __input_size <= __max_long_average_input_size)
             return true;
 
         const oneapi::dpl::__internal::__device_compute_units __compute_units(__q);
-        const std::size_t __max_input_beyond = std::min<std::size_t>(
-            std::numeric_limits<std::uint32_t>::max(), __max_inputs_per_thread * __compute_units.__hw_threads);
-        if (__input_size <= __max_input_beyond && __num_segments <= __max_input_beyond)
+        const std::size_t __max_input_size_beyond = std::min<std::size_t>(
+            std::numeric_limits<std::uint32_t>::max(), __max_input_size_per_thread * __compute_units.__hw_threads);
+        if (__input_size <= __max_input_size_beyond && __num_segments <= __max_input_size_beyond)
             return true;
 
-        const std::size_t __max_mid_input = std::min<std::size_t>(
-            std::numeric_limits<std::uint32_t>::max(), __max_mid_inputs_per_thread * __compute_units.__hw_threads);
-        return __input_size <= __max_mid_input && __input_size <= __max_mid_average_length * __num_segments &&
+        const std::size_t __max_mid_input_size = std::min<std::size_t>(
+            std::numeric_limits<std::uint32_t>::max(), __max_mid_input_size_per_thread * __compute_units.__hw_threads);
+        return __input_size <= __max_mid_input_size && __input_size <= __max_mid_average_length * __num_segments &&
                __num_segments <= __max_segments_per_core * __compute_units.__num_xe_cores;
     }
 
@@ -1130,7 +1131,7 @@ struct __segmented_reduce_group_tuning
     __work_group_size(const sycl::queue& __q, const std::size_t __input_size, const std::size_t __num_segments)
     {
         const std::size_t __max_size = __segmented_reduce_flat_tuning::__max_work_group(__q);
-        if (__input_size > __max_input && __input_size >= __min_large_average_length * __num_segments)
+        if (__input_size > __max_input_size && __input_size >= __min_large_average_length * __num_segments)
         {
             const oneapi::dpl::__internal::__device_compute_units __compute_units(__q);
             if (__num_segments <= __max_large_segments_per_core * __compute_units.__num_xe_cores)
@@ -1138,7 +1139,7 @@ struct __segmented_reduce_group_tuning
                                 oneapi::dpl::__internal::__max_work_group_size(__q, __large_work_group_size) /
                                     __sub_group_size * __sub_group_size);
         }
-        if (__input_size > __max_input)
+        if (__input_size > __max_input_size)
             return __max_size;
 
         const std::size_t __average = oneapi::dpl::__internal::__dpl_ceiling_div(__input_size, __num_segments);
