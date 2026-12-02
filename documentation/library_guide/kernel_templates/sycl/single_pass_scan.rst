@@ -21,6 +21,7 @@ with `Intel® Data Center GPU Max 1100
 <https://www.intel.com/content/www/us/en/products/sku/241598/intel-arc-b580-graphics/specifications.html>`_
 , and `Intel® GPU D270
 <https://www.intel.com/content/www/us/en/products/details/discrete-gpus/data-center-gpu/d-series.html>`_.
+Support is intended for future Intel GPU architectures.
 
 A synopsis of the ``inclusive_scan`` function is provided below:
 
