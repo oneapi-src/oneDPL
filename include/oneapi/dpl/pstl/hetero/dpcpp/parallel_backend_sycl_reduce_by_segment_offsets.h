@@ -269,11 +269,11 @@ struct __segmented_reduce_chunk_brick
     _Acc __init;             // init converted to _Acc
     mutable _BinaryOperation __binary_op;
 
-    template <typename _IsFull, typename _Params, typename _ChunkEnds, typename _Offsets, typename _Partials,
+    template <typename _IsFull, typename _Params, typename _ChunkEnds, typename _Offsets, typename _ChunkPartials,
               typename _Input>
     void
     operator()(_IsFull, const std::size_t __idx, _Params, _ChunkEnds __chunk_ends, _Offsets __offsets,
-               _Partials __partials, _Input __input) const
+               _ChunkPartials __chunk_partials, _Input __input) const
     {
         using oneapi::dpl::__internal::__clamp_to_size_and_cast;
         using oneapi::dpl::__internal::__serial_accumulate;
@@ -308,8 +308,8 @@ struct __segmented_reduce_chunk_brick
         if (!__is_head)
             __start = std::invoke(__binary_op, __input[__chunk_begin], __input[__chunk_begin + 1]);
 
-        __partials[__idx] = __serial_accumulate<_Acc>(__input, __chunk_begin + (__is_head ? 0 : 2), __chunk_end,
-                                                      std::move(__start), __binary_op);
+        __chunk_partials[__idx] = __serial_accumulate<_Acc>(__input, __chunk_begin + (__is_head ? 0 : 2), __chunk_end,
+                                                            std::move(__start), __binary_op);
     }
 };
 
@@ -320,12 +320,12 @@ struct __segmented_reduce_combine_brick
     static constexpr std::uint8_t __iters_per_item = 1;
     static constexpr std::uint8_t __vector_size = 1; // one segment or chunk per work-item, in a loop of its length
 
-    _Size __num_partials = {}; // number of computed partial results
+    _Size __max_chunks = {}; // bound of the chunks: the size of the chunk partials
     mutable _BinaryOperation __binary_op;
 
-    template <typename _IsFull, typename _Params, typename _ChunkEnds, typename _Partials, typename _Result>
+    template <typename _IsFull, typename _Params, typename _ChunkEnds, typename _ChunkPartials, typename _Result>
     void
-    operator()(_IsFull, const std::size_t __idx, _Params, _ChunkEnds __chunk_ends, _Partials __partials,
+    operator()(_IsFull, const std::size_t __idx, _Params, _ChunkEnds __chunk_ends, _ChunkPartials __chunk_partials,
                _Result __result) const
     {
         using oneapi::dpl::__internal::__serial_accumulate;
@@ -333,10 +333,10 @@ struct __segmented_reduce_combine_brick
         const _Size __first = __idx == 0 ? _Size{0} : __chunk_ends[__idx - 1];
 
         // No chunks: short and already reduced. Unordered offsets may exceed the computed chunks: results unspecified
-        const _Size __last = std::min(__chunk_ends[__idx], __num_partials);
+        const _Size __last = std::min(__chunk_ends[__idx], __max_chunks);
         if (__first < __last)
-            __result[__idx] = __serial_accumulate<_Acc>(__partials, std::size_t(__first) + 1, std::size_t(__last),
-                                                        __partials[__first], __binary_op);
+            __result[__idx] = __serial_accumulate<_Acc>(__chunk_partials, std::size_t(__first) + 1, std::size_t(__last),
+                                                        __chunk_partials[__first], __binary_op);
     }
 };
 
@@ -1605,18 +1605,18 @@ struct __parallel_reduce_by_segment_offsets
             unseq_backend::__no_init_value<_Size>{}, std::plus<_Size>{}, /*_Inclusive=*/std::true_type{});
 
         // At most __input_size / __chunk_size + 1 chunks per segment, unless the offsets are not ordered
-        const _Size __num_partials = __input_size / __chunk_size + __max_long_segments + 1;
-        __block_storage<_Acc, 0> __partials(__q, __num_partials);
+        const _Size __max_chunks = __input_size / __chunk_size + __max_long_segments + 1;
+        __block_storage<_Acc, 0> __chunk_partials(__q, __max_chunks);
 
         auto __chunks =
             __parallel_for(_BackendTag{}, make_wrapped_policy<__segmented_reduce_chunk_wrapper>(__exec), __scan.event(),
                            __segmented_reduce_chunk_brick<_Acc, _Size, _BinaryOperation>{
                                __input_size, __num_segments, __chunk_size, __init, __binary_op},
-                           __num_partials, __chunk_ends.__all_view(), __offsets, __partials.__all_view(), __input);
+                           __max_chunks, __chunk_ends.__all_view(), __offsets, __chunk_partials.__all_view(), __input);
 
         __parallel_for(_BackendTag{}, make_wrapped_policy<__segmented_reduce_combine_wrapper>(__exec), __chunks.event(),
-                       __segmented_reduce_combine_brick<_Acc, _Size, _BinaryOperation>{__num_partials, __binary_op},
-                       __num_segments, __chunk_ends.__all_view(), __partials.__all_view(), __result)
+                       __segmented_reduce_combine_brick<_Acc, _Size, _BinaryOperation>{__max_chunks, __binary_op},
+                       __num_segments, __chunk_ends.__all_view(), __chunk_partials.__all_view(), __result)
             .event()
             .wait_and_throw();
     }
