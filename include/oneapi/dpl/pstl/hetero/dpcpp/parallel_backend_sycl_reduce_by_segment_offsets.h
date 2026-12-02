@@ -1131,7 +1131,7 @@ struct __segmented_reduce_group_tuning
     static std::size_t
     __work_group_size(const sycl::queue& __q, const std::size_t __input_size, const std::size_t __num_segments)
     {
-        const std::size_t __max_size = __segmented_reduce_flat_tuning::__max_work_group(__q);
+        const std::size_t __max_group_size = __segmented_reduce_flat_tuning::__max_work_group(__q);
         if (__input_size > __max_input_size && __input_size >= __min_large_average_length * __num_segments)
         {
             const oneapi::dpl::__internal::__device_compute_units __compute_units(__q);
@@ -1141,10 +1141,11 @@ struct __segmented_reduce_group_tuning
                                     __sub_group_size * __sub_group_size);
         }
         if (__input_size > __max_input_size)
-            return __max_size;
+            return __max_group_size;
 
         const std::size_t __average = oneapi::dpl::__internal::__dpl_ceiling_div(__input_size, __num_segments);
-        return std::min(__max_size, std::max(__sub_group_size, oneapi::dpl::__internal::__dpl_bit_ceil(__average)));
+        return std::min(__max_group_size,
+                        std::max(__sub_group_size, oneapi::dpl::__internal::__dpl_bit_ceil(__average)));
     }
 };
 
@@ -1546,14 +1547,14 @@ struct __parallel_reduce_by_segment_offsets
         return __max_length_storage.__load_result(__exec, __q, __short_done);
     }
 
-    // Reduces segments longer than __min_length in chunks; __max_segments bounds their number
+    // Reduces segments longer than __min_length in chunks; __max_long_segments bounds their number
     template <typename _BackendTag, typename _ExecutionPolicy, typename _InRange, typename _OffsetRange,
               typename _OutRange, typename _Size, typename _BinaryOperation>
     static void
     __reduce_in_chunks(_BackendTag, _ExecutionPolicy&& __exec, sycl::queue& __q, const bool __is_gpu, _InRange& __input,
                        _OffsetRange& __offsets, _OutRange& __result, const _Size __input_size,
                        const _Size __num_segments, const _Acc& __init, _BinaryOperation __binary_op,
-                       const _Size __min_length, const _Size __max_length, const _Size __max_segments)
+                       const _Size __min_length, const _Size __max_length, const _Size __max_long_segments)
     {
         const _Size __chunk_size = _ChunkTuning::__chunk_size(__is_gpu, __max_length);
 
@@ -1570,7 +1571,7 @@ struct __parallel_reduce_by_segment_offsets
             unseq_backend::__no_init_value<_Size>{}, std::plus<_Size>{}, /*_Inclusive=*/std::true_type{});
 
         // At most __input_size / __chunk_size + 1 chunks per segment, unless the offsets are not ordered
-        const _Size __num_partials = __input_size / __chunk_size + __max_segments + 1;
+        const _Size __num_partials = __input_size / __chunk_size + __max_long_segments + 1;
         __block_storage<_Acc, 0> __partials(__q, __num_partials);
 
         auto __chunks =
