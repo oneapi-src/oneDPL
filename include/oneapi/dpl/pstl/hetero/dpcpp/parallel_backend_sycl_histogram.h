@@ -40,6 +40,9 @@ namespace dpl
 namespace __par_backend_hetero
 {
 
+// Per-work-group sample counter in SLM. It is used both to size and to allocate SLM histograms, which must agree.
+// A work-group bins at most work-group size * iterations per work-item samples, so the counter cannot overflow.
+using __local_histogram_t = std::uint32_t;
 
 // Strided loops over the bins step past the last bin by less than a work-group size (a std::uint16_t)
 static_assert(oneapi::dpl::__internal::__max_num_bins + std::numeric_limits<std::uint16_t>::max() <=
@@ -198,7 +201,6 @@ struct __histogram_general_local_atomics_submitter<__iters_per_work_item,
     {
         const std::size_t __n = oneapi::dpl::__ranges::__size(__input);
         const oneapi::dpl::__internal::__bin_count_t __num_bins = oneapi::dpl::__ranges::__size(__bins);
-        using _local_histogram_type = std::uint32_t;
         using _bin_type = oneapi::dpl::__internal::__value_t<_Range2>;
         using _extra_memory_type = typename _BinHashMgr::_extra_memory_type;
 
@@ -211,7 +213,7 @@ struct __histogram_general_local_atomics_submitter<__iters_per_work_item,
             oneapi::dpl::__ranges::__require_access(__h, __input, __bins);
             // SLM histogram copies to reduce atomic contention. Number of copies is based
             // on device sub-group size, with sub-group lanes mapped to copies via modulo.
-            __dpl_sycl::__local_accessor<_local_histogram_type> __local_histogram(
+            __dpl_sycl::__local_accessor<__local_histogram_t> __local_histogram(
                 sycl::range(__num_slm_copies * __num_bins), __h);
             __dpl_sycl::__local_accessor<_extra_memory_type> __extra_SLM(sycl::range(__extra_SLM_elements), __h);
             __h.template parallel_for<_KernelName...>(
@@ -270,7 +272,7 @@ struct __histogram_general_local_atomics_submitter<__iters_per_work_item,
                     for (oneapi::dpl::__internal::__bin_count_t __bin = __self_lidx; __bin < __num_bins;
                          __bin += __work_group_size)
                     {
-                        _local_histogram_type __merged = 0;
+                        __local_histogram_t __merged = 0;
                         const std::uint32_t __base = __bin * __num_slm_copies;
                         for (std::uint32_t __s = 0; __s < __num_slm_copies; ++__s)
                         {
@@ -410,7 +412,6 @@ __future<sycl::event>
 __parallel_histogram_select_kernel(sycl::queue& __q, const sycl::event& __init_event, _Range1&& __input,
                                    _Range2&& __bins, const _BinHashMgr& __binhash_manager)
 {
-    using _local_histogram_type = std::uint32_t;
     using _extra_memory_type = typename _BinHashMgr::_extra_memory_type;
 
     const oneapi::dpl::__internal::__bin_count_t __num_bins = oneapi::dpl::__ranges::__size(__bins);
@@ -434,7 +435,7 @@ __parallel_histogram_select_kernel(sycl::queue& __q, const sycl::event& __init_e
     const std::uint32_t __max_useful_copies = 1;
 #endif
     const std::size_t __extra_SLM_bytes = __binhash_manager.get_required_SLM_elements() * sizeof(_extra_memory_type);
-    const std::size_t __per_copy_bytes = __num_bins * sizeof(_local_histogram_type);
+    const std::size_t __per_copy_bytes = __num_bins * sizeof(__local_histogram_t);
 
     // Replication is only worth its clear + merge overhead when input is large enough to amortize it.
     // If we only have less than half of a single WG, replication does not make sense as contention is not an issue.
