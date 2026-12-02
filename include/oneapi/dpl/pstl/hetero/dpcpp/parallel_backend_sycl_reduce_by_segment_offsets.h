@@ -444,10 +444,10 @@ struct __segmented_reduce_flat_local<true, _Acc, _Size>
     __dpl_sycl::__local_accessor<_Size> __loc_tail_segments_acc;
     __dpl_sycl::__local_accessor<__segmented_reduce_head_state> __loc_head_states_acc;
 
-    __segmented_reduce_flat_local(sycl::handler& __cgh, std::size_t __sub_groups)
-        : __loc_heads_tails_acc(sycl::range<1>(2 * __sub_groups), __cgh),
-          __loc_tail_segments_acc(sycl::range<1>(__sub_groups), __cgh),
-          __loc_head_states_acc(sycl::range<1>(__sub_groups), __cgh)
+    __segmented_reduce_flat_local(sycl::handler& __cgh, std::size_t __num_sub_groups)
+        : __loc_heads_tails_acc(sycl::range<1>(2 * __num_sub_groups), __cgh),
+          __loc_tail_segments_acc(sycl::range<1>(__num_sub_groups), __cgh),
+          __loc_head_states_acc(sycl::range<1>(__num_sub_groups), __cgh)
     {
     }
 };
@@ -559,16 +559,16 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         const __segmented_reduce_flat_geometry __geometry = _Tuning::__geometry(__q, __input_size);
         const std::size_t __work_group_size = __geometry.__work_group_size;
         // Kernel values in 32 bits (counted in pieces and work-groups) so kernel arguments stay in registers
-        const std::uint32_t __sub_groups = __work_group_size / __sub_group_size;
+        const std::uint32_t __num_sub_groups = __work_group_size / __sub_group_size;
         const std::size_t __num_groups = __geometry.__num_groups;
         const std::size_t __inputs_per_item = __geometry.__inputs_per_item;
         const std::uint32_t __piece_size = __inputs_per_item * __sub_group_size;
-        const std::uint32_t __num_pieces = __num_groups * __sub_groups;
+        const std::uint32_t __num_pieces = __num_groups * __num_sub_groups;
 
         // Second-kernel units: work-groups when pieces are combined in local memory, else pieces
         const bool __combine_in_group = std::size_t(__input_size) > _Tuning::__piece_store_input_size_max;
-        const std::uint32_t __num_units = __combine_in_group ? __num_groups : __num_groups * __sub_groups;
-        const std::uint32_t __unit_size = __combine_in_group ? __piece_size * __sub_groups : __piece_size;
+        const std::uint32_t __num_units = __combine_in_group ? __num_groups : __num_groups * __num_sub_groups;
+        const std::uint32_t __unit_size = __combine_in_group ? __piece_size * __num_sub_groups : __piece_size;
 
         // Unit tail segments, then head and tail partials, in one storage (measured faster) of the more aligned type
         using _StorageUnit = std::conditional_t<(alignof(_Acc) > alignof(_Size)), _Acc, _Size>;
@@ -586,7 +586,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                 oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
                 auto __units_acc = __get_accessor(sycl::write_only, __units_storage, __cgh, __dpl_sycl::__no_init{});
 
-                const __segmented_reduce_flat_local<__in_group_v, _Acc, _Size> __local(__cgh, __sub_groups);
+                const __segmented_reduce_flat_local<__in_group_v, _Acc, _Size> __local(__cgh, __num_sub_groups);
 
                 __cgh.parallel_for<std::conditional_t<__in_group_v, _GroupName, _Name>...>(
                     sycl::nd_range<1>(sycl::range<1>(__num_groups * __work_group_size),
@@ -600,7 +600,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                         const std::uint32_t __lane = __sg.get_local_linear_id();
                         const std::uint32_t __sg_id = __sg.get_group_linear_id();
                         const std::uint32_t __group_id = __item.get_group(0);
-                        const std::uint32_t __piece = __group_id * std::uint32_t(__sub_groups) + __sg_id;
+                        const std::uint32_t __piece = __group_id * std::uint32_t(__num_sub_groups) + __sg_id;
                         // In 64 bits: the product may exceed 32 bits before clamping to __input_size
                         const _Size __piece_begin = std::min(__input_size, _Size(std::size_t(__piece) * __piece_size));
                         const _Size __piece_end = std::min(__input_size, __piece_begin + _Size(__piece_size));
@@ -614,8 +614,9 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                                            __piece_begin, __piece_end, __parts);
 
                         if constexpr (__in_group_v)
-                            __combine_pieces_in_group(__item, __sg_id, __lane, __group_id, __sub_groups, __num_segments,
-                                                      __parts, __local, __result, __heads, __tails, __tail_segment_of);
+                            __combine_pieces_in_group(__item, __sg_id, __lane, __group_id, __num_sub_groups,
+                                                      __num_segments, __parts, __local, __result, __heads, __tails,
+                                                      __tail_segment_of);
                         else
                             __store_piece_parts(__lane, __piece, __num_segments, __parts, __heads, __tails,
                                                 __tail_segment_of);
@@ -630,9 +631,9 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         if (__num_units > 1)
         {
             const std::size_t __tail_work_group_size = _Tuning::__max_work_group(__q);
-            const std::uint32_t __tail_sub_groups = __tail_work_group_size / __sub_group_size;
-            const std::size_t __tail_groups =
-                oneapi::dpl::__internal::__dpl_ceiling_div(__num_units, __tail_sub_groups);
+            const std::uint32_t __num_tail_sub_groups = __tail_work_group_size / __sub_group_size;
+            const std::size_t __num_tail_groups =
+                oneapi::dpl::__internal::__dpl_ceiling_div(__num_units, __num_tail_sub_groups);
 
             __event = __q.submit([&](sycl::handler& __cgh) {
                 oneapi::dpl::__ranges::__require_access(__cgh, __offsets, __result);
@@ -641,12 +642,12 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                 __cgh.depends_on(__event);
 
                 __cgh.parallel_for<_TailName...>(
-                    sycl::nd_range<1>(sycl::range<1>(__tail_groups * __tail_work_group_size),
+                    sycl::nd_range<1>(sycl::range<1>(__num_tail_groups * __tail_work_group_size),
                                       sycl::range<1>(__tail_work_group_size)),
                     [=, *this](sycl::nd_item<1> __item) [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE(__sub_group_size)]] {
                         const auto __sg = __item.get_sub_group();
                         const std::uint32_t __unit =
-                            __item.get_group(0) * __tail_sub_groups + __sg.get_group_linear_id();
+                            __item.get_group(0) * __num_tail_sub_groups + __sg.get_group_linear_id();
 
                         if (__unit < __num_units)
                             __combine_tail_with_heads(
@@ -962,7 +963,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
     template <typename _Size, typename _Local, typename _OutRange>
     void
     __combine_pieces_in_group(const sycl::nd_item<1> __item, const std::uint32_t __sg_id, const std::uint32_t __lane,
-                              const std::uint32_t __group_id, const std::size_t __sub_groups,
+                              const std::uint32_t __group_id, const std::size_t __num_sub_groups,
                               const _Size __num_segments, const __piece_parts<_Size>& __parts, const _Local __local,
                               const _OutRange __result, _Acc* const __heads, _Acc* const __tails,
                               _Size* const __tail_segment_of) const
@@ -972,7 +973,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
             if (__parts.__head_state != __segmented_reduce_head_state::__none)
                 __local.__loc_heads_tails_acc[__sg_id] = __parts.__head.__v;
             if (__parts.__tail_segment < __num_segments)
-                __local.__loc_heads_tails_acc[__sub_groups + __sg_id] = __parts.__tail.__v;
+                __local.__loc_heads_tails_acc[__num_sub_groups + __sg_id] = __parts.__tail.__v;
             __local.__loc_tail_segments_acc[__sg_id] = __parts.__tail_segment;
             __local.__loc_head_states_acc[__sg_id] = __parts.__head_state;
         }
@@ -982,12 +983,12 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
             __tail_segment_of[__group_id] = __num_segments;
 
         sycl::group_barrier(__item.get_group());
-        if (__sg_id != 0 || __lane >= __sub_groups)
+        if (__sg_id != 0 || __lane >= __num_sub_groups)
             return;
 
         // Folds the heads from __piece on into __acc while the segment goes on; returns the state it stops at
         auto __chain = [&](_Acc& __acc, __segmented_reduce_head_state __state, std::size_t __piece) {
-            for (; __state == __segmented_reduce_head_state::__goes_on && __piece < __sub_groups; ++__piece)
+            for (; __state == __segmented_reduce_head_state::__goes_on && __piece < __num_sub_groups; ++__piece)
             {
                 __state = __local.__loc_head_states_acc[__piece];
                 if (__state != __segmented_reduce_head_state::__none)
@@ -999,7 +1000,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         const _Size __tail_segment = __local.__loc_tail_segments_acc[__lane];
         if (__tail_segment < __num_segments)
         {
-            _Acc __acc = __local.__loc_heads_tails_acc[__sub_groups + __lane];
+            _Acc __acc = __local.__loc_heads_tails_acc[__num_sub_groups + __lane];
             const __segmented_reduce_head_state __state =
                 __chain(__acc, __segmented_reduce_head_state::__goes_on, __lane + 1);
             if (__state == __segmented_reduce_head_state::__ends_in_piece)
@@ -1040,19 +1041,19 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         const _Acc __tail = (__heads + __num_units)[__unit];
         const _Size __segment_end = __clamp_to_size_and_cast<_Size>(__offsets[__tail_segment + 1], __input_size);
         // Units after this one up to the one holding the segment's last element
-        const std::uint32_t __heads_count = std::uint32_t(std::size_t(__segment_end - 1) / __unit_size) - __unit;
-        if (__heads_count == 0 && __lane == 0)
+        const std::uint32_t __num_heads = std::uint32_t(std::size_t(__segment_end - 1) / __unit_size) - __unit;
+        if (__num_heads == 0 && __lane == 0)
             __result[__tail_segment] = __tail;
-        if (__heads_count == 0)
+        if (__num_heads == 0)
             return;
 
         // Following heads, one per lane, then by four; heads are accumulators, so a lane may start from one alone; idle
         // lanes hold the tail, unused
         const _Acc* const __first_head = __heads + (__unit + 1);
         _Acc __acc = __fold_strided(
-            __lane < __heads_count ? __first_head[__lane] : __tail, __lane + __sub_group_size, __heads_count,
+            __lane < __num_heads ? __first_head[__lane] : __tail, __lane + __sub_group_size, __num_heads,
             __sub_group_size, [&](std::uint32_t __head_index) { return __first_head[__head_index]; }, __binary_op);
-        __acc = __reduce_active_lanes<_Acc>(__sg, __acc, std::min(__heads_count, __sub_group_size), __binary_op);
+        __acc = __reduce_active_lanes<_Acc>(__sg, __acc, std::min(__num_heads, __sub_group_size), __binary_op);
         if (__lane == 0)
             __result[__tail_segment] = __reduce_pair<_Acc>(__tail, __acc, __binary_op);
     }
@@ -1170,11 +1171,11 @@ struct __segmented_reduce_group_submitter<_Acc, __internal::__optional_kernel_na
 
         constexpr std::uint32_t __sub_group_size = _Tuning::__sub_group_size;
         const std::uint32_t __work_group_size = _Tuning::__work_group_size(__q, __input_size, __num_segments);
-        const std::uint32_t __sub_groups = __work_group_size / __sub_group_size;
+        const std::uint32_t __num_sub_groups = __work_group_size / __sub_group_size;
 
         sycl::event __event = __q.submit([&](sycl::handler& __cgh) {
             oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
-            __dpl_sycl::__local_accessor<_Acc> __loc_partials_acc(sycl::range<1>(__sub_groups), __cgh);
+            __dpl_sycl::__local_accessor<_Acc> __loc_partials_acc(sycl::range<1>(__num_sub_groups), __cgh);
 
             __cgh.parallel_for<_Name...>(
                 sycl::nd_range<1>(sycl::range<1>(std::size_t(__num_segments) * __work_group_size),
@@ -1219,9 +1220,9 @@ struct __segmented_reduce_group_submitter<_Acc, __internal::__optional_kernel_na
                     __acc = __reduce_active_lanes<_Acc>(__sg, __acc, __active, __binary_op);
 
                     // Uniform across the work-group, as the barrier needs
-                    const std::uint32_t __active_sub_groups =
+                    const std::uint32_t __num_active_sub_groups =
                         oneapi::dpl::__internal::__dpl_ceiling_div(__items, __sub_group_size);
-                    if (__active_sub_groups > 1)
+                    if (__num_active_sub_groups > 1)
                     {
                         if (__active > 0 && __sg.get_local_linear_id() == 0)
                             __loc_partials_acc[__sg_id] = __acc;
@@ -1233,8 +1234,8 @@ struct __segmented_reduce_group_submitter<_Acc, __internal::__optional_kernel_na
                             const std::uint32_t __lane = __sg.get_local_linear_id();
                             // Inactive lanes read slot 0 to stay in bounds; their values are not used
                             __acc = __reduce_active_lanes<_Acc>(
-                                __sg, __loc_partials_acc[__lane < __active_sub_groups ? __lane : 0],
-                                __active_sub_groups, __binary_op);
+                                __sg, __loc_partials_acc[__lane < __num_active_sub_groups ? __lane : 0],
+                                __num_active_sub_groups, __binary_op);
                         }
                     }
 
@@ -1295,9 +1296,9 @@ struct __segmented_reduce_sub_group_submitter<_Acc, __internal::__optional_kerne
 
         constexpr std::uint32_t __sub_group_size = _Tuning::__sub_group_size;
         const std::uint32_t __work_group_size = __segmented_reduce_flat_tuning::__max_work_group(__q);
-        const std::uint32_t __sub_groups = __work_group_size / __sub_group_size;
+        const std::uint32_t __num_sub_groups = __work_group_size / __sub_group_size;
         const std::size_t __num_groups =
-            oneapi::dpl::__internal::__dpl_ceiling_div(std::size_t(__num_segments), __sub_groups);
+            oneapi::dpl::__internal::__dpl_ceiling_div(std::size_t(__num_segments), __num_sub_groups);
 
         sycl::event __event = __q.submit([&](sycl::handler& __cgh) {
             oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
@@ -1308,7 +1309,7 @@ struct __segmented_reduce_sub_group_submitter<_Acc, __internal::__optional_kerne
                     const auto __sg = __item.get_sub_group();
                     const std::uint32_t __lane = __sg.get_local_linear_id();
                     const std::size_t __segment =
-                        __item.get_group(0) * std::size_t(__sub_groups) + __sg.get_group_linear_id();
+                        __item.get_group(0) * std::size_t(__num_sub_groups) + __sg.get_group_linear_id();
 
                     // Uniform across the sub-group, which needs no other one
                     if (__segment >= std::size_t(__num_segments))
