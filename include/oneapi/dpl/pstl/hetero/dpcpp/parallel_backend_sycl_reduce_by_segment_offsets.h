@@ -418,7 +418,7 @@ struct __segmented_reduce_flat_tuning
 template <typename... _Name>
 class __segmented_reduce_flat_kernel;
 template <typename... _Name>
-class __segmented_reduce_flat_group_kernel;
+class __segmented_reduce_flat_in_work_group_kernel;
 template <typename... _Name>
 class __segmented_reduce_flat_tail_kernel;
 
@@ -533,14 +533,14 @@ __fold_strided(_Acc __acc, std::uint32_t __index, const std::uint32_t __end, con
     return __acc;
 }
 
-template <typename _Acc, typename _KernelName, typename _GroupKernelName, typename _TailKernelName,
+template <typename _Acc, typename _KernelName, typename _InWorkGroupKernelName, typename _TailKernelName,
           typename _BinaryOperation, typename _Tuning>
 struct __segmented_reduce_flat_submitter;
 
-template <typename _Acc, typename... _Name, typename... _GroupName, typename... _TailName, typename _BinaryOperation,
-          typename _Tuning>
+template <typename _Acc, typename... _Name, typename... _InWorkGroupName, typename... _TailName,
+          typename _BinaryOperation, typename _Tuning>
 struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_name<_Name...>,
-                                         __internal::__optional_kernel_name<_GroupName...>,
+                                         __internal::__optional_kernel_name<_InWorkGroupName...>,
                                          __internal::__optional_kernel_name<_TailName...>, _BinaryOperation, _Tuning>
 {
     _Acc __init; // init converted to _Acc
@@ -589,7 +589,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
 
                 const __segmented_reduce_flat_local<__in_work_group_v, _Acc, _Size> __local(__cgh, __num_sub_groups);
 
-                __cgh.parallel_for<std::conditional_t<__in_work_group_v, _GroupName, _Name>...>(
+                __cgh.parallel_for<std::conditional_t<__in_work_group_v, _InWorkGroupName, _Name>...>(
                     sycl::nd_range<1>(sycl::range<1>(__num_work_groups * __work_group_size),
                                       sycl::range<1>(__work_group_size)),
                     [=, *this](sycl::nd_item<1> __item) [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE(__sub_group_size)]] {
@@ -1063,7 +1063,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
 
 // GPU, arithmetic types, small input: one kernel, a work-group per segment; empty, out-of-input or reversed
 // segments get the init
-struct __segmented_reduce_group_tuning
+struct __segmented_reduce_work_group_tuning
 {
     // As on the flat path, whose sub-group size the dispatch checks for both
     static constexpr std::size_t __sub_group_size = __segmented_reduce_flat_tuning::__sub_group_size;
@@ -1152,13 +1152,14 @@ struct __segmented_reduce_group_tuning
 };
 
 template <typename... _Name>
-class __segmented_reduce_group_kernel;
+class __segmented_reduce_work_group_kernel;
 
 template <typename _Acc, typename _KernelName, typename _BinaryOperation, typename _Tuning>
-struct __segmented_reduce_group_submitter;
+struct __segmented_reduce_work_group_submitter;
 
 template <typename _Acc, typename... _Name, typename _BinaryOperation, typename _Tuning>
-struct __segmented_reduce_group_submitter<_Acc, __internal::__optional_kernel_name<_Name...>, _BinaryOperation, _Tuning>
+struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kernel_name<_Name...>, _BinaryOperation,
+                                               _Tuning>
 {
     static_assert(std::is_arithmetic_v<_Acc>, "the work-group per segment path takes arithmetic accumulators only");
 
@@ -1376,7 +1377,7 @@ __parallel_reduce_by_segment_offsets_fill(_BackendTag, _ExecutionPolicy&& __exec
 // Reduces the segments of [0, __input_size) given by __num_segments + 1 offsets into __num_segments results
 template <typename _Acc, typename _ChunkTuning = __segmented_reduce_chunk_tuning,
           typename _FlatTuning = __segmented_reduce_flat_tuning,
-          typename _GroupTuning = __segmented_reduce_group_tuning,
+          typename _WorkGroupTuning = __segmented_reduce_work_group_tuning,
           typename _SubGroupTuning = __segmented_reduce_sub_group_tuning>
 struct __parallel_reduce_by_segment_offsets
 {
@@ -1510,23 +1511,23 @@ struct __parallel_reduce_by_segment_offsets
             __segmented_reduce_sub_group_submitter<_Acc, _SubGroupKernel, _BinaryOperation, _SubGroupTuning>{
                 __init, __binary_op}(__q, __input, __offsets, __result, __input_size, __num_segments);
         }
-        else if (_GroupTuning::__applies(__q, __input_size, __num_segments))
+        else if (_WorkGroupTuning::__applies(__q, __input_size, __num_segments))
         {
-            using _GroupKernel =
-                __internal::__kernel_name_provider<__segmented_reduce_group_kernel<_CustomName, _Index>>;
-            __segmented_reduce_group_submitter<_Acc, _GroupKernel, _BinaryOperation, _GroupTuning>{__init, __binary_op}(
-                __q, __input, __offsets, __result, __input_size, __num_segments);
+            using _WorkGroupKernel =
+                __internal::__kernel_name_provider<__segmented_reduce_work_group_kernel<_CustomName, _Index>>;
+            __segmented_reduce_work_group_submitter<_Acc, _WorkGroupKernel, _BinaryOperation, _WorkGroupTuning>{
+                __init, __binary_op}(__q, __input, __offsets, __result, __input_size, __num_segments);
         }
         else
         {
             using _FlatKernel = __internal::__kernel_name_provider<__segmented_reduce_flat_kernel<_CustomName, _Index>>;
-            using _FlatGroupKernel =
-                __internal::__kernel_name_provider<__segmented_reduce_flat_group_kernel<_CustomName, _Index>>;
+            using _FlatInWorkGroupKernel =
+                __internal::__kernel_name_provider<__segmented_reduce_flat_in_work_group_kernel<_CustomName, _Index>>;
             using _FlatTailKernel =
                 __internal::__kernel_name_provider<__segmented_reduce_flat_tail_kernel<_CustomName, _Index>>;
-            __segmented_reduce_flat_submitter<_Acc, _FlatKernel, _FlatGroupKernel, _FlatTailKernel, _BinaryOperation,
-                                              _FlatTuning>{__init, __binary_op}(__q, __input, __offsets, __result,
-                                                                                __input_size, __num_segments);
+            __segmented_reduce_flat_submitter<_Acc, _FlatKernel, _FlatInWorkGroupKernel, _FlatTailKernel,
+                                              _BinaryOperation, _FlatTuning>{__init, __binary_op}(
+                __q, __input, __offsets, __result, __input_size, __num_segments);
         }
     }
 

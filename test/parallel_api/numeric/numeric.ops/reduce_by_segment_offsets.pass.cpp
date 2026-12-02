@@ -425,7 +425,7 @@ test_pieces()
     piece = lane * oneapi::dpl::__par_backend_hetero::__segmented_reduce_flat_tuning::__sub_group_size;
     EXPECT_TRUE(!oneapi::dpl::__par_backend_hetero::__segmented_reduce_sub_group_tuning::__applies(std::size_t(n), std::size_t(num_segments)),
                 "test_pieces takes the path of a sub-group per segment instead of the flat one");
-    EXPECT_TRUE(!oneapi::dpl::__par_backend_hetero::__segmented_reduce_group_tuning::__applies(
+    EXPECT_TRUE(!oneapi::dpl::__par_backend_hetero::__segmented_reduce_work_group_tuning::__applies(
                     TestUtils::get_dpcpp_test_policy().queue(), n, num_segments),
                 "test_pieces takes the path of a work-group per segment instead of the flat one");
 #endif
@@ -479,7 +479,7 @@ test_empty_runs()
     const auto geometry = oneapi::dpl::__par_backend_hetero::__segmented_reduce_flat_tuning::__geometry(
         TestUtils::get_dpcpp_test_policy().queue(), n);
     piece = geometry.__inputs_per_item * oneapi::dpl::__par_backend_hetero::__segmented_reduce_flat_tuning::__sub_group_size;
-    EXPECT_TRUE(!oneapi::dpl::__par_backend_hetero::__segmented_reduce_group_tuning::__applies(
+    EXPECT_TRUE(!oneapi::dpl::__par_backend_hetero::__segmented_reduce_work_group_tuning::__applies(
                     TestUtils::get_dpcpp_test_policy().queue(), n, n),
                 "test_empty_runs takes the path of a work-group per segment instead of the flat one");
 #endif
@@ -563,7 +563,7 @@ test_few_long_segments()
         const std::int64_t num_segments = std::int64_t(offsets.size() - 1);
         const std::int64_t n = offsets.back();
 #if TEST_DPCPP_BACKEND_PRESENT
-        EXPECT_TRUE(oneapi::dpl::__par_backend_hetero::__segmented_reduce_group_tuning::__applies(
+        EXPECT_TRUE(oneapi::dpl::__par_backend_hetero::__segmented_reduce_work_group_tuning::__applies(
                         TestUtils::get_dpcpp_test_policy().queue(), std::size_t(n), std::size_t(num_segments)),
                     "test_few_long_segments does not take the path of a work-group per segment");
 #endif
