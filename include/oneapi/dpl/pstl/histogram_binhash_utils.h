@@ -31,6 +31,8 @@ namespace __internal
 {
 
 using __bin_idx_t = std::int32_t;
+// Unsigned type of bin counts and bin indices
+using __bin_count_t = std::make_unsigned_t<__bin_idx_t>;
 
 // The largest supported number of bins: bin indices and the number of boundaries (num_bins + 1) fit in __bin_idx_t
 inline constexpr std::uint64_t __max_num_bins = std::uint64_t(std::numeric_limits<__bin_idx_t>::max()) - 1;
