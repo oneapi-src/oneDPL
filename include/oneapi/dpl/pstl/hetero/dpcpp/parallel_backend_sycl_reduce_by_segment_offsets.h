@@ -265,8 +265,8 @@ struct __segmented_reduce_chunk_brick
 
     _Size __input_size = {};
     _Size __num_segments = {};
-    _Size __chunk_size = {};   // chunk length
-    _Acc __init;               // init converted to _Acc
+    _Size __chunk_size = {}; // chunk length
+    _Acc __init;             // init converted to _Acc
     mutable _BinaryOperation __binary_op;
 
     template <typename _IsFull, typename _Params, typename _ChunkEnds, typename _Offsets, typename _Partials,
@@ -872,7 +872,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         using oneapi::dpl::__internal::__clamp_to_size_and_cast;
 
         const _Size __slice = oneapi::dpl::__internal::__dpl_ceiling_div(__num_segments, _Size(__num_pieces));
-        
+
         // At most __num_segments + __num_pieces: no overflow
         const _Size __first = std::min(__num_segments, _Size(__piece) * __slice);
         const _Size __last = std::min(__num_segments, __first + __slice);
