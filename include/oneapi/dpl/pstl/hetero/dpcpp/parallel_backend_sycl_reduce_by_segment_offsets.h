@@ -97,9 +97,12 @@ struct __copy_scratch_to_result_submitter<__internal::__optional_kernel_name<_Na
     operator()(sycl::queue& __q, const sycl::event& __e, __combined_storage<_ValueType>& __storage) const
     {
         return __q.submit([&](sycl::handler& __cgh) {
+
             __cgh.depends_on(__e);
+
             auto __scratch_acc = __get_accessor(sycl::read_only, __storage, __cgh);
             auto __result_acc = __get_result_accessor(sycl::write_only, __storage, __cgh, __dpl_sycl::__no_init{});
+
             __cgh.single_task<_Name...>([=]() { __result_acc.__data()[0] = __scratch_acc.__data()[0]; });
         });
     }
@@ -246,6 +249,7 @@ struct __segmented_reduce_chunk_count
         // A reversed segment has a negative length, hence no chunks
         static_assert(std::is_signed_v<_Size>, "The size type must be signed");
         const _Size __length = __end - __begin;
+
         return __length > __min_length ? oneapi::dpl::__internal::__dpl_ceiling_div(__length, __chunk_size) : _Size{0};
     }
 };
@@ -514,22 +518,27 @@ __fold_strided(_Acc __acc, std::uint32_t __index, const std::uint32_t __end, con
         return __reduce_four<_Acc>(__load(__i), __load(__i + __stride), __load(__i + 2 * __stride),
                                    __load(__i + 3 * __stride), __binary_op);
     };
+
     for (; __index + 7 * __stride < __end; __index += 8 * __stride)
         __acc = __reduce_pair<_Acc>(
             __acc, __reduce_pair<_Acc>(__four(__index), __four(__index + 4 * __stride), __binary_op), __binary_op);
+
     if (__index + 3 * __stride < __end)
     {
         __acc = __reduce_pair<_Acc>(__acc, __four(__index), __binary_op);
         __index += 4 * __stride;
     }
+
     if (__index + __stride < __end)
     {
         __acc = __reduce_pair<_Acc>(
             __acc, __reduce_pair<_Acc>(__load(__index), __load(__index + __stride), __binary_op), __binary_op);
         __index += 2 * __stride;
     }
+
     if (__index < __end)
         __acc = __reduce_pair<_Acc>(__acc, __load(__index), __binary_op);
+
     return __acc;
 }
 
@@ -602,6 +611,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                         const std::uint32_t __sg_id = __sg.get_group_linear_id();
                         const std::uint32_t __work_group_id = __item.get_group(0);
                         const std::uint32_t __piece = __work_group_id * std::uint32_t(__num_sub_groups) + __sg_id;
+
                         // In 64 bits: the product may exceed 32 bits before clamping to __input_size
                         const _Size __piece_begin = std::min(__input_size, _Size(std::size_t(__piece) * __piece_size));
                         const _Size __piece_end = std::min(__input_size, __piece_begin + _Size(__piece_size));
@@ -719,12 +729,14 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                           (sizeof(_T) == 1 || sizeof(_T) == 2 || sizeof(_T) == 4 || sizeof(_T) == 8))
             {
                 const _T* const __piece_data = __input.begin() + __piece_begin;
+
                 // Four elements a vector, two for 8-byte types, to stay within 16 bytes and be aligned as often
                 constexpr std::uint32_t __vector_width = std::min<std::uint32_t>(4, 16 / sizeof(_T));
                 using _V = sycl::vec<_T, __vector_width>;
                 constexpr std::uint32_t __vector_bytes = sizeof(_V);
                 const std::uint32_t __misalignment =
                     std::uint32_t(reinterpret_cast<std::uintptr_t>(__piece_data + __first) % __vector_bytes);
+
                 // First vector-aligned index, at most __last
                 const std::uint32_t __aligned_first = std::min<std::uint32_t>(
                     __last, __first + (__vector_bytes - __misalignment) % __vector_bytes / sizeof(_T));
@@ -733,6 +745,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                 {
                     __by_vectors = true;
                     __active = std::min(__sub_group_size, __num_vectors);
+
                     auto __load_vector = [&](std::uint32_t __vector_index) -> _Acc {
                         _V __values;
                         __values.load(0, sycl::address_space_cast<sycl::access::address_space::generic_space,
@@ -744,6 +757,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                             return __reduce_four<_Acc>(_T(__values[0]), _T(__values[1]), _T(__values[2]),
                                                        _T(__values[3]), __binary_op);
                     };
+
                     if (__lane < __active)
                     {
                         __acc.__setup(__fold_strided(__load_vector(__lane), __lane + __active, __num_vectors, __active,
@@ -772,6 +786,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                 __i + 2 * __active, __last, __active,
                 [&](std::uint32_t __j) { return __element(__input, __piece_begin, __j); }, __binary_op));
         }
+
         if (__lane >= __active)
             __acc.__setup(__init);
 
@@ -780,6 +795,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
 
         // A range of one element (no active lane) is that element; a segment start adds the init
         const _Acc __total = __active > 0 ? __acc.__v : _Acc(__element(__input, __piece_begin, __first));
+
         return __is_first ? __reduce_pair<_Acc>(__init, __total, __binary_op) : __total;
     }
 
@@ -806,6 +822,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
             __lane_end = __clamp_to_size_and_cast<_Size>(__offsets[__lane_segment + 1], __input_size);
             __in_run = __is_tiny(__lane_begin, __lane_end, __piece_begin, __piece_end);
         }
+
         // Run length: the first lane not in the run, or the sub-group size if all are
         const std::uint32_t __count = __dpl_sycl::__reduce_over_group(
             __sg, __in_run ? std::uint32_t(_Tuning::__sub_group_size) : __lane, sycl::minimum<std::uint32_t>());
@@ -839,6 +856,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         const _Size __after_run = __group_lower_bound<_Tuning::__sub_group_size>(
             __sg, __first_segment, __num_segments + 1,
             [&](const _Size __i) { return __clamp_to_size_and_cast<_Size>(__offsets[__i], __input_size) <= __begin; });
+
         // Unsorted offsets (results unspecified) may end the search before __first_segment
         return std::max(__first_segment - 1, __after_run - 2);
     }
@@ -854,9 +872,11 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         using oneapi::dpl::__internal::__clamp_to_size_and_cast;
 
         const _Size __slice = oneapi::dpl::__internal::__dpl_ceiling_div(__num_segments, _Size(__num_pieces));
+        
         // At most __num_segments + __num_pieces: no overflow
         const _Size __first = std::min(__num_segments, _Size(__piece) * __slice);
         const _Size __last = std::min(__num_segments, __first + __slice);
+
         for (_Size __segment = __first + _Size(__sg.get_local_linear_id()); __segment < __last;
              __segment += _Size(_Tuning::__sub_group_size))
             if (__clamp_to_size_and_cast<_Size>(__offsets[__segment], __input_size) >=
@@ -930,12 +950,16 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                 const auto [__count, __run_end] =
                     __reduce_tiny_run(__sg, __input, __offsets, __result, __input_size, __num_segments, __segment,
                                       __begin, __piece_begin, __piece_end);
+
                 // Continue after the run; its last segment may end the piece. __count >= 1, as __segment is tiny
                 __segment += _Size(__count) - 1;
+
                 // A sub-group of empty segments at __begin: their run may go on far, so the rest of it is skipped
                 if (__count == _Tuning::__sub_group_size && __run_end == __begin)
                     __segment = __skip_empty_run(__sg, __offsets, __input_size, __num_segments, __segment + 1, __begin);
+
                 __begin = __run_end;
+
                 continue;
             }
 
@@ -1005,8 +1029,10 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
             _Acc __acc = __local.__loc_heads_tails_acc[__num_sub_groups + __lane];
             const __segmented_reduce_head_state __state =
                 __chain(__acc, __segmented_reduce_head_state::__goes_on, __lane + 1);
+
             if (__state == __segmented_reduce_head_state::__ends_in_piece)
                 __result[__tail_segment] = __acc;
+
             if (__state != __segmented_reduce_head_state::__ends_in_piece)
             {
                 __tails[__work_group_id] = __acc;
@@ -1052,10 +1078,13 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         // Following heads, one per lane, then by four; heads are accumulators, so a lane may start from one alone; idle
         // lanes hold the tail, unused
         const _Acc* const __first_head = __heads + (__unit + 1);
+
         _Acc __acc = __fold_strided(
             __lane < __num_heads ? __first_head[__lane] : __tail, __lane + __sub_group_size, __num_heads,
             __sub_group_size, [&](std::uint32_t __head_index) { return __first_head[__head_index]; }, __binary_op);
+
         __acc = __reduce_active_lanes<_Acc>(__sg, __acc, std::min(__num_heads, __sub_group_size), __binary_op);
+
         if (__lane == 0)
             __result[__tail_segment] = __reduce_pair<_Acc>(__tail, __acc, __binary_op);
     }
@@ -1205,8 +1234,8 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
                     const std::uint32_t __first = __local_id < __length ? __local_id : 0;
                     _Acc __acc = __local_id == 0 ? __reduce_pair<_Acc>(__init, __input[__begin], __binary_op)
                                                  : _Acc(__input[__begin + __first]);
-                    // Up to two work-groups long, at most one more element a work-item: a plain step is
-                    // cheaper than the fold
+                    // Up to two work-groups long, at most one more element a work-item:
+                    // a plain step is cheaper than the fold
                     if (__length > 2 * __work_group_size)
                         __acc = __fold_strided(
                             __acc, __local_id + __work_group_size, __length, __work_group_size,
