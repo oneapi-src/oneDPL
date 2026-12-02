@@ -795,7 +795,8 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
 
         const std::uint32_t __lane = __sg.get_local_linear_id();
         const _Size __lane_segment = __first_segment + _Size(__lane);
-        _Size __lane_begin = __first_begin, __lane_end = __first_begin;
+        _Size __lane_begin = __first_begin;
+        _Size __lane_end = __first_begin;
         bool __in_run = false;
 
         if (__lane_segment < __num_segments)
