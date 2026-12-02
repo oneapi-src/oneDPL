@@ -148,9 +148,8 @@ void
 __clear_wglocal_histograms(const _HistAccessor& __local_histogram, const _OffsetT& __offset, _Size __num_bins,
                            const sycl::nd_item<1>& __self_item)
 {
-    using _BinUint_t = std::conditional_t<(sizeof(_Size) >= sizeof(std::uint32_t)), std::uint64_t, std::uint32_t>;
-    const _BinUint_t __gSize = __self_item.get_local_range()[0];
-    for (_BinUint_t __i = __self_item.get_local_id(0); __i < __num_bins; __i += __gSize)
+    const std::uint32_t __gSize = __self_item.get_local_range()[0];
+    for (std::uint32_t __i = __self_item.get_local_id(0); __i < __num_bins; __i += __gSize)
     {
         __local_histogram[__offset + __i] = 0;
     }

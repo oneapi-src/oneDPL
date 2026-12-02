@@ -224,7 +224,7 @@ struct __custom_boundary_binhash
     __custom_boundary_binhash(_RandomAccessIterator __boundary_first_, _RandomAccessIterator __boundary_last_)
         : __boundary_first(__boundary_first_), __boundary_last(__boundary_last_)
     {
-        assert(std::distance(__boundary_first, __boundary_last) < std::numeric_limits<__bin_idx_t>::max());
+        assert(std::distance(__boundary_first, __boundary_last) <= std::numeric_limits<__bin_idx_t>::max());
     }
 
     template <typename _T2>
