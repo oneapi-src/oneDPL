@@ -103,7 +103,7 @@ __max_compute_units(const sycl::queue& __q)
     return __q.get_device().template get_info<sycl::info::device::max_compute_units>();
 }
 
-// The compute units of a device, for GPUs the number of its cores, and its hardware threads, to size a launch by any.
+// The compute units of a device, the number of its GPU cores, and its hardware threads, to size a launch by any
 struct __device_compute_units
 {
     static constexpr std::uint32_t __compute_units_per_gpu_core = 8;
@@ -958,10 +958,10 @@ __get_sub_group_base(const sycl::nd_item<1>& __ndi)
     return static_cast<std::uint32_t>(__ndi.get_local_linear_id()) - __ndi.get_sub_group().get_local_linear_id();
 }
 
-// oneapi::dpl::__internal::__pstl_lower_bound_impl by a whole group: the first index of [__first, __last) where
-// __comp(index), true on a prefix, is false. Each step tests an index a work-item, so the dependent steps are about
-// log(__last - __first) / log(group size + 1); all work-items pass the same arguments. A non-zero _GroupSize
-// gives the group size at compile time, turning the division of each step into a shift
+// Lower bound by a whole group, like __pstl_lower_bound_impl: the first index of [__first, __last) where __comp(index)
+// is false, __comp being true on a prefix. Each step tests one index per work-item, so it takes about
+// log(__last - __first) / log(group size + 1) steps. All work-items pass the same arguments. A non-zero _GroupSize is
+// the group size at compile time, which turns the division of each step into a shift
 template <std::uint32_t _GroupSize = 0, typename _Group, typename _Size, typename _Compare>
 _Size
 __group_lower_bound(const _Group __group, _Size __first, _Size __last, _Compare __comp)
@@ -970,12 +970,12 @@ __group_lower_bound(const _Group __group, _Size __first, _Size __last, _Compare 
     const _Size __items = _GroupSize > 0 ? _Size(_GroupSize) : _Size(__group.get_local_linear_range());
     while (__first < __last)
     {
-        // At most one index a work-item, the last at __last - 1 or before
+        // One index per work-item, the last at or before __last - 1
         const _Size __step = oneapi::dpl::__internal::__dpl_ceiling_div(__last - __first, __items);
         const _Size __idx = __first + (__item + 1) * __step - 1;
         const bool __is_true = __idx < __last && std::invoke(__comp, __idx);
 
-        // The count of true indices fits in 32 bits, which keeps the reduction narrow for a work-group too
+        // A 32-bit count is enough and keeps the reduction narrow
         const std::uint32_t __count =
             __dpl_sycl::__reduce_over_group(__group, std::uint32_t(__is_true ? 1 : 0), sycl::plus<std::uint32_t>());
         __first += _Size(__count) * __step;

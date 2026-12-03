@@ -531,9 +531,9 @@ struct __combined_storage : public __device_storage<_T>
     }
 };
 
-// Device storage with a view that kernels and bricks of __parallel_for take as a range, over device USM or, without
-// it, a SYCL buffer: per-element temporary data, e.g. set at reduce and read at scan by "input generators" in
-// reduce-then-scan, where elements are accessible via global index for block processing.
+// Device storage of per-element temporary data, with a view that __parallel_for takes as a range; it is over device
+// USM or, without it, a SYCL buffer. E.g. reduce-then-scan sets it at reduce and reads it at scan by "input
+// generators", by global index to support block processing.
 // The offset reserves extra space at the beginning of the buffer - it's needed for 'unique'.
 template <typename _T, std::size_t __offset>
 struct __block_storage : public __device_storage<_T>
