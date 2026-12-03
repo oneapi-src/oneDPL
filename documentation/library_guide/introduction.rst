@@ -211,6 +211,10 @@ Known Limitations
   Define the ``ONEDPL_USE_PREDEFINED_POLICIES=0`` macro as a workaround.
   This issue may be fixed in AdaptiveCpp; see
   `issue #2208 <https://github.com/AdaptiveCpp/AdaptiveCpp/issues/2208>`_ in its repository.
+* When called with device policies, ``histogram`` and algorithms with early-exit semantics
+  such as ``find``, ``any_of``, ``equal``, ``is_sorted`` and ``includes`` require ``sycl::memory_scope::device``
+  capability. The device should be queried through ``sycl::info::device::atomic_memory_scope_capabilities``
+  before calling any of these algorithms to ensure the required memory scope is supported.
 * You may encounter a "buffer: Supplied host pointer is null." error in ``all_of``, ``count``, ``find``, ``equal``,
   ``search``, ``copy_if``, ``remove_if``, ``unique``, ``is_sorted``, ``set_union``, and other algorithms
   when building your program with AdaptiveCpp.
