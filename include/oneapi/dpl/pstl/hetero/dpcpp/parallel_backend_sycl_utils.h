@@ -906,6 +906,46 @@ struct __strided_loop
     }
 };
 
+// To workaround a hardware bug on certain Intel iGPUs with older driver versions and -O0 device compilation, use a
+// sub-group size of 16. Note this function may only be called on the device as _ONEDPL_DETECT_SPIRV_COMPILATION is only
+// valid here.
+constexpr inline std::uint8_t
+__get_req_sub_group_size_device()
+{
+#if _ONEDPL_DETECT_COMPILER_OPTIMIZATIONS_ENABLED || !_ONEDPL_DETECT_SPIRV_COMPILATION
+    return 32; // best value
+#else
+    return 16; // workaround value
+#endif
+}
+
+// The size of the sub-group __sg of a kernel that requires __get_req_sub_group_size_device() where supported
+inline std::uint8_t
+__get_actual_sub_group_size([[maybe_unused]] const sycl::sub_group& __sg)
+{
+#if _ONEDPL_DETECT_SPIRV_COMPILATION
+    // On SPIR-V, the reqd_sub_group_size attribute is honored, and we ensure the workgroup size is a multiple of the
+    // subgroup size, so the sub-group size is a known fixed compile time constant for all subgroups.
+    return __get_req_sub_group_size_device();
+#else
+    // When not compiling for SPIR-V, we must use the real subgroup size obtained at runtime, which may be
+    // implementation-defined and may even differ between subgroups within a work-group per the SYCL spec.
+    // This will cause performance degradation, but is required for correctness according to the sycl specification.
+    // In practice, most implementations will have a fixed subgroup size, but this fallback ensures correctness even
+    // if that is not the case.
+    return __sg.get_local_range()[0];
+#endif
+}
+
+// Work-group-local id of this sub-group's first work-item. This is the sub-group's contiguous base within
+// the work-group; it is used to index work-group-sized SLM and is valid for any (even non-uniform)
+// sub-group layout, unlike sub_group_id * size which assumes uniform sizes.
+inline std::uint32_t
+__get_sub_group_base(const sycl::nd_item<1>& __ndi)
+{
+    return static_cast<std::uint32_t>(__ndi.get_local_linear_id()) - __ndi.get_sub_group().get_local_linear_id();
+}
+
 // oneapi::dpl::__internal::__pstl_lower_bound_impl by a whole group: the first index of [__first, __last) where
 // __comp(index), true on a prefix, is false. Each step tests an index a work-item, so the dependent steps are about
 // log(__last - __first) / log(group size + 1); all work-items pass the same arguments. A non-zero _GroupSize
