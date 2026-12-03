@@ -1097,32 +1097,17 @@ struct __segmented_reduce_work_group_tuning
     // As on the flat path, whose sub-group size the dispatch checks for both
     static constexpr std::size_t __sub_group_size = __segmented_reduce_flat_tuning::__sub_group_size;
 
-    // Up to this many elements and segments, a work-group per segment always beats the flat path; positions within a
-    // segment then fit in 32 bits
-    static constexpr std::size_t __max_input_size = std::size_t(1) << 12;
+    // Up to this many elements, a single kernel with a work-group per segment beats the search and the second kernel
+    // of the flat path, whatever the segment lengths; larger inputs take the flat path, whose pieces do not depend on
+    // them. Positions within a segment then fit in 32 bits
+    static constexpr std::size_t __max_input_size = std::size_t(1) << 16;
     static_assert(__max_input_size <= std::numeric_limits<std::uint32_t>::max());
 
-    // With fewer segments than __min_segments_beyond, a work-group per segment up to this many elements, in the large
-    // work-groups below
-    static constexpr std::size_t __max_few_segments_input_size = std::size_t(1) << 16;
+    // Up to this many segments of such an input
+    static constexpr std::size_t __max_segments = std::size_t(1) << 14;
 
-    // With at least this many segments, a work-group per segment up to this many elements and segments per hardware
-    // thread
-    static constexpr std::size_t __min_segments_beyond = 16;
-    static constexpr std::size_t __max_input_size_per_thread = 4;
-
-    // A few segments per GPU core on a mid-size input: a work-group per segment saves the flat path's search and
-    // second kernel
-    static constexpr std::size_t __max_segments_per_core = 40;
-    static constexpr std::size_t __max_mid_input_size_per_thread = 512;
-    static constexpr std::size_t __max_mid_average_length = 4096;
-
-    // At least __min_segments_beyond segments of a few thousand elements on average: a work-group per segment beats
-    // the flat path up to this input size; the lower bound doubles above a few thousand segments
-    static constexpr std::size_t __min_long_average_length = 1024;
-    static constexpr std::size_t __max_long_average_length = 16384;
-    static constexpr std::size_t __max_short_bound_segments = 4096;
-    static constexpr std::size_t __max_long_average_input_size = std::size_t(1) << 25;
+    // Up to this many elements, a work-group of a power of two about the average segment length
+    static constexpr std::size_t __max_fitted_input_size = std::size_t(1) << 12;
 
     // Up to this many segments per GPU core of at least this average length, a larger work-group spreads each segment
     // over more work-items while the device would otherwise stay mostly idle; with about as many segments as the device
@@ -1132,29 +1117,10 @@ struct __segmented_reduce_work_group_tuning
     static constexpr std::size_t __max_large_segments_per_core = 2;
 
     static bool
-    __applies(const sycl::queue& __q, const std::size_t __input_size, const std::size_t __num_segments)
+    __applies(const sycl::queue&, const std::size_t __input_size, const std::size_t __num_segments)
     {
-        if (__input_size <= __max_input_size && __num_segments <= __max_input_size)
-            return true;
-        if (__num_segments < __min_segments_beyond)
-            return __input_size <= __max_few_segments_input_size;
-
-        const std::size_t __min_average =
-            __num_segments <= __max_short_bound_segments ? __min_long_average_length : 2 * __min_long_average_length;
-        if (__input_size >= __min_average * __num_segments &&
-            __input_size <= __max_long_average_length * __num_segments && __input_size <= __max_long_average_input_size)
-            return true;
-
-        const oneapi::dpl::__internal::__device_compute_units __compute_units(__q);
-        const std::size_t __max_input_size_beyond = std::min<std::size_t>(
-            std::numeric_limits<std::uint32_t>::max(), __max_input_size_per_thread * __compute_units.__hw_threads);
-        if (__input_size <= __max_input_size_beyond && __num_segments <= __max_input_size_beyond)
-            return true;
-
-        const std::size_t __max_mid_input_size = std::min<std::size_t>(
-            std::numeric_limits<std::uint32_t>::max(), __max_mid_input_size_per_thread * __compute_units.__hw_threads);
-        return __input_size <= __max_mid_input_size && __input_size <= __max_mid_average_length * __num_segments &&
-               __num_segments <= __max_segments_per_core * __compute_units.__num_xe_cores;
+        // More segments launch more work-groups than the flat path needs work-items
+        return __input_size <= __max_input_size && __num_segments <= __max_segments;
     }
 
     // A power of two about the average segment length within the bounds; the largest beyond small inputs, and a larger
@@ -1163,7 +1129,7 @@ struct __segmented_reduce_work_group_tuning
     __work_group_size(const sycl::queue& __q, const std::size_t __input_size, const std::size_t __num_segments)
     {
         const std::size_t __largest_work_group_size = __segmented_reduce_flat_tuning::__max_work_group(__q);
-        if (__input_size > __max_input_size && __input_size >= __min_large_average_length * __num_segments)
+        if (__input_size > __max_fitted_input_size && __input_size >= __min_large_average_length * __num_segments)
         {
             const oneapi::dpl::__internal::__device_compute_units __compute_units(__q);
             if (__num_segments <= __max_large_segments_per_core * __compute_units.__num_xe_cores)
@@ -1171,7 +1137,7 @@ struct __segmented_reduce_work_group_tuning
                                 oneapi::dpl::__internal::__max_work_group_size(__q, __large_work_group_size) /
                                     __sub_group_size * __sub_group_size);
         }
-        if (__input_size > __max_input_size)
+        if (__input_size > __max_fitted_input_size)
             return __largest_work_group_size;
 
         const std::size_t __average = oneapi::dpl::__internal::__dpl_ceiling_div(__input_size, __num_segments);
