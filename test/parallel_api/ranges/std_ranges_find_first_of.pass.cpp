@@ -31,7 +31,7 @@ main()
     test_range_algo<4, P2, data_in_in_short>{}(dpl_ranges::find_first_of, find_first_of_checker, binary_pred, &P2::proj, &P2::proj);
 
     //false result test case; data generator is a 'gen(i)', so std::identity produces 0, 1, 2, ...
-    auto gen_negative = [](auto i) { return -i; };
+    auto gen_negative = [](auto i) { return -i - 1; };
     test_range_algo<5, int, data_in_in_short, decltype(gen_negative)>{medium_size}(dpl_ranges::find_first_of, find_first_of_checker, binary_pred);
 #endif //_ENABLE_STD_RANGES_TESTING
 

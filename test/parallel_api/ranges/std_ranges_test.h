@@ -579,7 +579,7 @@ public:
     operator()(int max_n, Policy&& exec, Algo algo, Checker& checker, TransIn tr_in, TransOut, auto... args)
     {
         const int r_size = max_n;
-        const int r_short_size = (r_size > small_size) ? static_cast<int>(std::sqrt(r_size)) : r_size;
+        const int r_short_size = (r_size >= small_size) ? static_cast<int>(std::sqrt(r_size)) : r_size;
 
         // N1 > N2
         process_data_in_in(max_n, r_size, r_short_size, CLONE_TEST_POLICY(exec), algo, checker, tr_in, args...);
