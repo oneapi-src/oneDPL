@@ -753,6 +753,17 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
     }
 
   private:
+    // Whether lanes may load vectors from a pointer input: not where sycl::vec::load is broken
+    static constexpr bool
+    __vector_loads()
+    {
+#if _ONEDPL_SYCL2020_VEC_LOAD_BROKEN
+        return false;
+#else
+        return true;
+#endif
+    }
+
     // A piece's output on lane 0: head partial with its state, tail partial with its segment (__num_segments for none)
     template <typename _Size>
     struct __piece_parts
@@ -801,7 +812,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
 
         // With a pointer input, lanes load aligned vectors; the unaligned head and tail go to lane 0
         bool __by_vectors = false;
-        if constexpr (__has_pointer_begin_v<_Input>)
+        if constexpr (__has_pointer_begin_v<_Input> && __vector_loads())
         {
             using _T = std::remove_cv_t<std::remove_pointer_t<decltype(__input.begin())>>;
             if constexpr (std::is_arithmetic_v<_T> && !std::is_same_v<_T, bool> &&
