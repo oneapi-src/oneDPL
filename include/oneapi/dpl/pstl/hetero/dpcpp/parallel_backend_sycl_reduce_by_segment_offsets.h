@@ -1097,13 +1097,14 @@ struct __segmented_reduce_work_group_tuning
     // As on the flat path, whose sub-group size the dispatch checks for both
     static constexpr std::size_t __sub_group_size = __segmented_reduce_flat_tuning::__sub_group_size;
 
-    // Up to this many elements, a single kernel with a work-group per segment beats the search and the second kernel
-    // of the flat path, whatever the segment lengths; larger inputs take the flat path, whose pieces do not depend on
-    // them. Positions within a segment then fit in 32 bits
+    // Up to this many elements, a single kernel with a work-group per segment (or a sub-group per segment, see
+    // __segmented_reduce_sub_group_tuning) beats the search and the second kernel of the flat path, whatever the
+    // segment lengths; larger inputs take the flat path, whose pieces do not depend on them. Positions within a
+    // segment then fit in 32 bits
     static constexpr std::size_t __max_input_size = std::size_t(1) << 16;
     static_assert(__max_input_size <= std::numeric_limits<std::uint32_t>::max());
 
-    // Up to this many segments of such an input
+    // Up to this many segments of such an input, also for a sub-group per segment
     static constexpr std::size_t __max_segments = std::size_t(1) << 14;
 
     // Up to this many elements, a work-group of a power of two about the average segment length
@@ -1248,26 +1249,23 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
     }
 };
 
-// A sub-group per segment for many segments of tens to about a thousand elements on average: one kernel without local
-// memory or barriers, where the flat path needs its search and second kernel and a work-group per segment leaves most
-// of its work-items idle. Longer averages are left to the other paths: a sub-group alone would serialize a long segment
+// A sub-group per segment for the small inputs of the work-group path with many segments, of at most 128 elements on
+// average: one kernel without local memory or barriers, where a work-group per segment leaves most of its work-items
+// idle
 struct __segmented_reduce_sub_group_tuning
 {
     // As on the flat path, whose sub-group size the dispatch checks for both
     static constexpr std::size_t __sub_group_size = __segmented_reduce_flat_tuning::__sub_group_size;
 
-    static constexpr std::size_t __min_average_length = 64;
-    static constexpr std::size_t __max_average_length = 1024;
-    // Fewer segments leave the device underused, and one long segment among them would hold up the kernel
-    static constexpr std::size_t __min_segments = 1024;
+    // Fewer segments leave the device underused
+    static constexpr std::size_t __min_segments = 512;
 
     static bool
     __applies(const std::size_t __input_size, const std::size_t __num_segments)
     {
-        // Positions within a segment fit in 32 bits
-        return __num_segments >= __min_segments && __input_size <= std::numeric_limits<std::uint32_t>::max() &&
-               __input_size >= __min_average_length * __num_segments &&
-               __input_size <= __max_average_length * __num_segments;
+        return __input_size <= __segmented_reduce_work_group_tuning::__max_input_size &&
+               __num_segments >= __min_segments &&
+               __num_segments <= __segmented_reduce_work_group_tuning::__max_segments;
     }
 };
 

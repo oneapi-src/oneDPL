@@ -521,16 +521,16 @@ test_empty_runs()
     }
 }
 
-// Many segments of a moderate average length, which the GPU path of a sub-group per segment takes: lengths around and
-// below the sub-group size, not multiples of it, empty segments among them, one segment longer than the average, the
-// first offset above zero and the last one below the end of the input
+// Many segments of a small input, which the GPU path of a sub-group per segment takes: lengths around and below the
+// sub-group size, not multiples of it, empty segments among them, one segment longer than the average, the first
+// offset above zero and the last one below the end of the input
 template <std::size_t CallNumber>
 void
 test_sub_group_per_segment()
 {
-    const std::vector<std::int64_t> lengths{0, 1, 2, 31, 32, 33, 63, 64, 65, 100, 127, 128, 129, 255, 300, 0, 17, 1000};
+    const std::vector<std::int64_t> lengths{0, 1, 2, 31, 32, 33, 63, 64, 65, 100, 127, 128, 129, 255, 300, 0, 17};
     std::vector<std::int64_t> offsets{11};
-    for (std::size_t i = 0; i < 3 * 1024; ++i)
+    for (std::size_t i = 0; i < 600; ++i)
         offsets.push_back(offsets.back() + lengths[i % lengths.size()]);
     offsets.push_back(offsets.back() + 5000);
     const std::int64_t num_segments = std::int64_t(offsets.size() - 1);
