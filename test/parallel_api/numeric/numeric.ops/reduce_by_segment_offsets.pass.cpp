@@ -576,6 +576,124 @@ test_few_long_segments()
     }
 }
 
+// The GPU path that the dispatch takes for the segments of a test
+enum class per_segment_path
+{
+    sub_group,  // a sub-group per segment
+    work_group, // a work-group per segment
+    flat        // pieces of the input independent of the segments
+};
+
+// Segments of the given lengths, the first offset at first_offset, tail elements after the last segment: checks the
+// path of the GPU dispatch, if any, then compares with the serial result
+template <std::size_t CallNumber>
+void
+test_segment_lengths(const std::vector<std::int64_t>& lengths, std::int64_t first_offset, std::int64_t tail,
+                     [[maybe_unused]] per_segment_path expected_path)
+{
+    std::vector<std::int64_t> offsets{first_offset};
+    for (std::int64_t length : lengths)
+        offsets.push_back(offsets.back() + length);
+    const std::int64_t num_segments = std::int64_t(offsets.size() - 1);
+    const std::int64_t n = offsets.back() + tail;
+#if TEST_DPCPP_BACKEND_PRESENT
+    const bool sub_group = oneapi::dpl::__par_backend_hetero::__segmented_reduce_sub_group_tuning::__applies(
+        std::size_t(n), std::size_t(num_segments));
+    const bool work_group = oneapi::dpl::__par_backend_hetero::__segmented_reduce_work_group_tuning::__applies(
+        TestUtils::get_dpcpp_test_policy().queue(), std::size_t(n), std::size_t(num_segments));
+    EXPECT_TRUE(sub_group == (expected_path == per_segment_path::sub_group) &&
+                    (sub_group || work_group == (expected_path == per_segment_path::work_group)),
+                "test_segment_lengths does not take the expected GPU path");
+#endif
+
+    Sequence<int> in(std::size_t(n), [](std::size_t i) { return int(i % 101) - 50; });
+    Sequence<std::int64_t> out(std::size_t(num_segments), [](std::size_t) { return -1; });
+    invoke_on_all_policies<CallNumber>()(test_reduce_by_segment_offsets(), in.begin(), in.end(), out.begin(),
+                                         out.end(), offsets.begin(), num_segments, std::int64_t{5},
+                                         std::plus<std::int64_t>{}, std::int64_t{-1});
+}
+
+// Segments of one length (a unit) up to a total of n elements, the last one shorter; long_length of the first one, if not
+// zero, takes the elements of the units after it
+std::vector<std::int64_t>
+make_unit_lengths(std::int64_t n, std::int64_t unit, std::int64_t long_length)
+{
+    std::vector<std::int64_t> lengths;
+    std::int64_t rest = n;
+    if (long_length > 0)
+    {
+        lengths.push_back(long_length);
+        rest -= long_length;
+    }
+    for (; rest >= unit; rest -= unit)
+        lengths.push_back(unit);
+    if (rest > 0)
+        lengths.push_back(rest);
+    return lengths;
+}
+
+// Inputs above the small ones, which the GPU paths of a sub-group and of a work-group per segment take only with a
+// guard: a segment longer than the cap of the path is left to the flat path, which then reduces all. The segments of
+// the other lengths are around the sub-group size, empty ones among them. A long segment at the cap of its path, just
+// above it and far above it, at the start and at the end of the input
+template <std::size_t CallNumber>
+void
+test_guarded_per_segment()
+{
+    // Many segments of tens to hundreds of elements, 2000 of them in some 440000 elements
+    const std::vector<std::int64_t> short_lengths{0, 1, 63, 64, 100, 200, 500, 1000, 33};
+    std::vector<std::int64_t> sub_group_lengths;
+    for (std::size_t i = 0; i < 2000; ++i)
+        sub_group_lengths.push_back(short_lengths[i % short_lengths.size()]);
+
+    // Some hundred segments of about a thousand elements: 300 of them in some 280000 elements, so that a work-group per
+    // segment takes them also with one long segment among them (an average of at most a few thousand elements, few
+    // segments per GPU core, at most some 600000 elements)
+    const std::vector<std::int64_t> long_lengths{1000, 1500, 0, 800, 1200, 999, 1001};
+    std::vector<std::int64_t> work_group_lengths;
+    for (std::size_t i = 0; i < 300; ++i)
+        work_group_lengths.push_back(long_lengths[i % long_lengths.size()]);
+
+    // All segments below the caps
+    test_segment_lengths<CallNumber>(sub_group_lengths, 11, 23, per_segment_path::sub_group);
+    test_segment_lengths<CallNumber>(work_group_lengths, 11, 23, per_segment_path::work_group);
+
+    // One long segment: the sub-group cap is 2^15 elements, the work-group cap 2^17
+    for (bool at_start : {true, false})
+    {
+        for (std::int64_t length : {std::int64_t(1) << 15, (std::int64_t(1) << 15) + 1, std::int64_t(100000)})
+        {
+            std::vector<std::int64_t> lengths = sub_group_lengths;
+            lengths.insert(at_start ? lengths.begin() : lengths.end(), length);
+            test_segment_lengths<CallNumber>(lengths, 11, 23, per_segment_path::sub_group);
+        }
+        for (std::int64_t length : {std::int64_t(1) << 17, (std::int64_t(1) << 17) + 1, std::int64_t(300000)})
+        {
+            std::vector<std::int64_t> lengths = work_group_lengths;
+            lengths.insert(at_start ? lengths.begin() : lengths.end(), length);
+            test_segment_lengths<CallNumber>(lengths, 11, 23, per_segment_path::work_group);
+        }
+    }
+}
+
+// The upper bound of the guarded inputs, 2^23 elements, and one element above it, which the flat path takes: segments of
+// 256 elements for the sub-group path, also with a segment above its cap (the work-group path takes no input that large)
+template <std::size_t CallNumber>
+void
+test_guarded_input_bound()
+{
+    const std::int64_t bound = std::int64_t(1) << 23;
+    for (std::int64_t n : {bound, bound + 1})
+    {
+        const bool guarded = n == bound;
+        for (std::int64_t long_length : {std::int64_t(0), std::int64_t(40000)})
+        {
+            test_segment_lengths<CallNumber>(make_unit_lengths(n, 256, long_length), 0, 0,
+                                             guarded ? per_segment_path::sub_group : per_segment_path::flat);
+        }
+    }
+}
+
 // The input is the middle of a larger sequence, whose other elements are poison: a read out of the bounds of the input
 // changes a result
 constexpr std::size_t guard_length = 1000;
@@ -947,6 +1065,8 @@ main()
     test_empty_runs<48>();
     test_sub_group_per_segment<49>();
     test_few_long_segments<50>();
+    test_guarded_per_segment<51>();
+    test_guarded_input_bound<52>();
     test_small_types();
 
 #if TEST_DPCPP_BACKEND_PRESENT
