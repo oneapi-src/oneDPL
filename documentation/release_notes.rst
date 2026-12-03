@@ -8,6 +8,10 @@ The Intel® oneAPI DPC++ Library (oneDPL) accompanies the Intel® oneAPI DPC++/C
 and provides high-productivity APIs aimed to minimize programming efforts of C++ developers
 creating efficient heterogeneous applications.
 
+These release notes summarize changes in each release; refer to the `oneDPL Guide`_
+for full documentation, including feature details, system requirements, and general
+restrictions and known limitations.
+
 New in 2022.15.0
 ================
 New Features
