@@ -10,6 +10,14 @@
 // reduce_by_segment with variable-length segments defined by offsets,
 // see rfcs/proposed/segmented_reduce/README.md
 
+// On SPIR-V targets (Intel GPUs), the GPU kernels require a fixed sub-group size, so the code that reads the size at
+// run time, which other GPUs run, is not exercised. Building with -D_ONEDPL_DETECT_SPIRV_COMPILATION=0 drops the
+// requirement, the compiler picks the size, and the kernels read it: all the checks below must pass in that mode as
+// well. To exercise the other size of the SPIR-V path, which is smaller for a device build without optimizations (a
+// workaround of reduce-then-scan), build the device code with -O0. The flat path lays out its pieces for the largest
+// supported sub-group size, whatever size the sub-groups take, so the checks place boundaries for that size and for the
+// range of a work-group, which are the same in all the modes.
+
 #include "support/test_config.h"
 
 #include "oneapi/dpl/execution"
@@ -26,7 +34,7 @@
 #    include "support/utils_sycl.h"
 #endif
 
-#include <algorithm>   // std::copy_n, std::fill, std::find, std::min, std::max
+#include <algorithm>   // std::copy_n, std::fill, std::min, std::max
 #include <cstddef>     // std::size_t, std::nullptr_t
 #include <cstdint>     // std::int16_t, std::int64_t, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t
 #include <functional>  // std::plus, std::multiplies, std::bit_xor, std::logical_and
@@ -35,6 +43,7 @@
 #include <numeric>     // std::iota
 #include <random>      // std::mt19937, std::uniform_int_distribution
 #include <type_traits> // std::enable_if_t, std::is_signed_v
+#include <utility>     // std::make_pair, std::pair
 #include <vector>      // std::vector
 
 static_assert(ONEDPL_HAS_SEGMENTED_ALGORITHMS >= 202611L);
@@ -405,24 +414,44 @@ test_boundaries()
     }
 }
 
-// Segments at the boundaries of the pieces of the input that a sub-group takes on GPUs: many tiny and empty ones per
-// work-item, ones ending exactly at the end of a work-item and of a piece, a segment of a million elements, empty
-// segments between, one crossing several pieces up to the end of a piece, the first offset above zero and the last one
-// below the end of the input. The size of the input and the number of segments are fixed first, so that the elements
-// of a work-item and of a piece are those the device implementation picks for them on the device of the test policy
+#if TEST_DPCPP_BACKEND_PRESENT
+// The geometry of the flat path for an input of n elements on the device of the test policy, and the largest sub-group
+// size the device supports (32 if it lists none: the GPU paths are not taken then, nor on a device other than a GPU)
+std::pair<oneapi::dpl::__par_backend_hetero::__segmented_reduce_flat_geometry, std::int64_t>
+flat_geometry(std::size_t n)
+{
+    using oneapi::dpl::__par_backend_hetero::__segmented_reduce_flat_tuning;
+
+    const sycl::queue q = TestUtils::get_dpcpp_test_policy().queue();
+    oneapi::dpl::__par_backend_hetero::__segmented_reduce_sub_group_sizes sub_group_sizes = oneapi::dpl::__internal::__min_max_sub_group_size(q);
+    if (sub_group_sizes.second == 0)
+        sub_group_sizes = std::make_pair(std::uint32_t(32), std::uint32_t(32));
+    return std::make_pair(__segmented_reduce_flat_tuning::__geometry(q, n, sub_group_sizes, __segmented_reduce_flat_tuning::__compute_max_work_group_size(q, sub_group_sizes)),
+                          std::int64_t(sub_group_sizes.second));
+}
+#endif
+
+// Segments at the boundaries of the pieces of the input that a sub-group takes on GPUs, and of the ranges of their
+// work-groups, each of which gives the second kernel one head and one tail: many tiny and empty ones per work-item,
+// ones ending exactly at the end of a work-item and of a piece, one of hundreds of thousands of elements, which crosses
+// many work-groups and ends exactly at the end of one, empty segments between, one crossing several pieces up to the
+// end of a piece, the first offset above zero and the last one below the end of the input. The size of the input and
+// the number of segments are fixed first, so that the elements of a work-item and of a piece are those the device
+// implementation picks for them on the device of the test policy
 template <std::size_t CallNumber>
 void
 test_pieces()
 {
-    const std::int64_t n = 1016000;      // above the last offset for any piece of up to 2048 elements, below 2^20
+    const std::int64_t n = 1016000;      // above the last offset for any work-group of up to 16384 elements, below 2^20
     const std::int64_t num_segments = 16108; // 16000 + 7 + 1 + 100 below: an average length below 64
 
-    std::int64_t lane = 16, piece = 512; // the elements of a work-item and of a piece of a sub-group of 32 work-items
+    // The elements of a work-item, of a piece of a sub-group of 32 work-items and of a work-group of 256 work-items
+    std::int64_t lane = 16, piece = 512, group = 4096;
 #if TEST_DPCPP_BACKEND_PRESENT
-    const auto geometry = oneapi::dpl::__par_backend_hetero::__segmented_reduce_flat_tuning::__geometry(
-        TestUtils::get_dpcpp_test_policy().queue(), n);
+    const auto [geometry, max_sub_group_size] = flat_geometry(std::size_t(n));
     lane = geometry.__inputs_per_item;
-    piece = lane * oneapi::dpl::__par_backend_hetero::__segmented_reduce_flat_tuning::__sub_group_size;
+    piece = lane * max_sub_group_size;
+    group = lane * geometry.__work_group_size;
     EXPECT_TRUE(!oneapi::dpl::__par_backend_hetero::__segmented_reduce_sub_group_tuning::__applies(std::size_t(n), std::size_t(num_segments)),
                 "test_pieces takes the path of a sub-group per segment instead of the flat one");
     EXPECT_TRUE(!oneapi::dpl::__par_backend_hetero::__segmented_reduce_work_group_tuning::__applies(
@@ -442,7 +471,8 @@ test_pieces()
     add_tiny(16000);
     add(to_boundary(lane));
     add(to_boundary(piece));
-    add(975000);
+    // Crossing many work-groups and ending exactly at the end of one, as the first one begins at its start
+    add(to_boundary(group) + 950000 / group * group);
     add(0);
     add(0);
     add(0);
@@ -460,8 +490,9 @@ test_pieces()
 }
 
 // Long runs of empty segments, which the flat path on GPUs skips by a search once a sub-group of them begins at one
-// element: runs about the sub-group size and far longer, at the start of the input, at the start of a piece, inside a
-// piece and at the end of the input, after a long segment or after tiny ones, and before a short segment
+// element: runs about the sub-group size and far longer, at the start of the input, at the start of a piece and of a
+// work-group, inside a piece and at the end of the input, after a long segment or after tiny ones, and before a short
+// segment
 template <std::size_t CallNumber>
 void
 test_empty_runs()
@@ -474,11 +505,12 @@ test_empty_runs()
     const std::int64_t n = 1016000;
     const std::vector<std::int64_t> runs{31, 32, 33, 64, 65, 1000, 100000};
 #endif
-    std::int64_t piece = 512; // the elements of a piece of a sub-group of 32 work-items
+    // The elements of a piece of a sub-group of 32 work-items and of a work-group of 256 work-items
+    std::int64_t piece = 512, group = 4096;
 #if TEST_DPCPP_BACKEND_PRESENT
-    const auto geometry = oneapi::dpl::__par_backend_hetero::__segmented_reduce_flat_tuning::__geometry(
-        TestUtils::get_dpcpp_test_policy().queue(), n);
-    piece = geometry.__inputs_per_item * oneapi::dpl::__par_backend_hetero::__segmented_reduce_flat_tuning::__sub_group_size;
+    const auto [geometry, max_sub_group_size] = flat_geometry(std::size_t(n));
+    piece = geometry.__inputs_per_item * max_sub_group_size;
+    group = geometry.__inputs_per_item * geometry.__work_group_size;
     EXPECT_TRUE(!oneapi::dpl::__par_backend_hetero::__segmented_reduce_work_group_tuning::__applies(
                     TestUtils::get_dpcpp_test_policy().queue(), n, n),
                 "test_empty_runs takes the path of a work-group per segment instead of the flat one");
@@ -487,7 +519,7 @@ test_empty_runs()
     Sequence<int> in(n, [](std::size_t i) { return int(i % 101) - 50; });
     for (std::int64_t run : runs)
     {
-        for (std::int64_t at : {std::int64_t{0}, piece * 7, piece * 7 + 5, n})
+        for (std::int64_t at : {std::int64_t{0}, piece * 7, piece * 7 + 5, group, group + 1, n})
         {
             for (bool tiny_before : {false, true})
             {
@@ -657,7 +689,7 @@ test_segment_lengths(const std::vector<std::int64_t>& lengths, std::int64_t firs
     using work_group_tuning = oneapi::dpl::__par_backend_hetero::__segmented_reduce_work_group_tuning;
 
     const sycl::queue q = TestUtils::get_dpcpp_test_policy().queue();
-    const bool gpu_paths = q.get_device().is_gpu() && oneapi::dpl::__internal::__supports_sub_group_size(q, 32);
+    const bool gpu_paths = q.get_device().is_gpu() && oneapi::dpl::__internal::__min_max_sub_group_size(q).second != 0;
     if (gpu_paths)
     {
         const bool sub_group = oneapi::dpl::__par_backend_hetero::__segmented_reduce_sub_group_tuning::__applies(
@@ -925,8 +957,7 @@ test_accumulator_type_first(Acc init, T big, T small)
     auto policy = TestUtils::get_dpcpp_test_policy();
     sycl::queue q = policy.queue();
     const sycl::device device = q.get_device();
-    const std::vector<std::size_t> sub_group_sizes = device.get_info<sycl::info::device::sub_group_sizes>();
-    if (!device.is_gpu() || std::find(sub_group_sizes.begin(), sub_group_sizes.end(), 32) == sub_group_sizes.end())
+    if (!device.is_gpu() || oneapi::dpl::__internal::__min_max_sub_group_size(q).second == 0)
         return;
 
     std::mt19937 gen(42);

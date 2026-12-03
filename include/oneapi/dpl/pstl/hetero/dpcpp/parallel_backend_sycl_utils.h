@@ -19,7 +19,7 @@
 //!!! NOTE: This file should be included under the macro _ONEDPL_BACKEND_SYCL
 #include <array>
 #include <type_traits>
-#include <algorithm> // std::min, std::max, std::find
+#include <algorithm> // std::min, std::max, std::find, std::minmax_element
 #include <functional>
 #include <utility>
 #include <cstddef>
@@ -135,6 +135,18 @@ __supports_sub_group_size(const sycl::queue& __q, std::size_t __target_size)
     const std::vector<std::size_t> __subgroup_sizes =
         __q.get_device().template get_info<sycl::info::device::sub_group_sizes>();
     return std::find(__subgroup_sizes.begin(), __subgroup_sizes.end(), __target_size) != __subgroup_sizes.end();
+}
+
+// The smallest and the largest sub-group size the device supports, from a single query; both 0 if it lists none
+inline std::pair<std::uint32_t, std::uint32_t>
+__min_max_sub_group_size(const sycl::queue& __q)
+{
+    const std::vector<std::size_t> __sizes = __q.get_device().template get_info<sycl::info::device::sub_group_sizes>();
+    if (__sizes.empty())
+        return std::make_pair(std::uint32_t(0), std::uint32_t(0));
+
+    const auto [__min_it, __max_it] = std::minmax_element(__sizes.begin(), __sizes.end());
+    return std::make_pair(std::uint32_t(*__min_it), std::uint32_t(*__max_it));
 }
 
 inline bool
