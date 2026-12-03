@@ -33,8 +33,7 @@ New Features
 - Added support for Intel® GPU D270 to the experimental ``kt::gpu::radix_sort`` and
   ``kt::gpu::radix_sort_by_key`` algorithms.
 - Added ``oneapi::dpl::experimental::reduce_by_segment`` overloads with segment boundaries defined
-  by an array of indices. Added ``ONEDPL_HAS_SEGMENTED_ALGORITHMS`` feature test macro
-  to check availability of these overloads.
+  by an array of indices.
 - Improved performance of ``find_first_of`` with ``unseq`` and ``par_unseq`` policies
   when the second input sequence has ~1M elements or more.
 
@@ -60,7 +59,7 @@ Known Issues and Limitations
 ----------------------------
 New in This Release
 ^^^^^^^^^^^^^^^^^^^
-- ``experimental::reduce_by_segment`` executes serially with all standard-aligned execution policies.
+- ``oneapi::dpl::experimental::reduce_by_segment`` executes serially with all standard-aligned execution policies.
 - When called with device policies, ``histogram`` and algorithms with early-exit semantics
   such as ``find``, ``any_of``, ``equal``, ``is_sorted`` and ``includes`` require ``sycl::memory_scope::device`` capability,
   which can be queried through ``sycl::info::device::atomic_memory_scope_capabilities``.
