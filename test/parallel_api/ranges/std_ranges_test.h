@@ -105,7 +105,7 @@ enum TestDataMode
     data_in_out,
     data_in_out_lim,
     data_in_in,
-    data_in_in_uneq, // two input ranges usually have different sizes
+    data_in_in_short, // shorter in2 compared to data_in_in
     data_in_in_out,
     data_in_in_out_lim,
     data_in_out_out_lim
@@ -575,7 +575,7 @@ public:
 
     template<typename Policy, typename Algo, typename Checker, typename TransIn, typename TransOut,
              TestDataMode mode = test_mode>
-    std::enable_if_t<mode == data_in_in_uneq>
+    std::enable_if_t<mode == data_in_in_short>
     operator()(int max_n, Policy&& exec, Algo algo, Checker& checker, TransIn tr_in, TransOut, auto... args)
     {
         const int r_size = max_n;

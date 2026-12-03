@@ -11,7 +11,7 @@
 
 #if _ENABLE_STD_RANGES_TESTING
     template<int call_id, typename T, typename DataGen2 = std::identity>
-    using launcher = test_std_ranges::test_range_algo<call_id, T, test_std_ranges::data_in_in_uneq,
+    using launcher = test_std_ranges::test_range_algo<call_id, T, test_std_ranges::data_in_in,
                                                       /*DataGen1*/ std::identity, DataGen2>;
 #if __cpp_lib_ranges_contains >= 202207L
     auto checker = TEST_PREPARE_CALLABLE(std::ranges::contains_subrange);
