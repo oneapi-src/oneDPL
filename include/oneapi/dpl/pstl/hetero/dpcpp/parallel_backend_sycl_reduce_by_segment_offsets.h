@@ -52,15 +52,15 @@ struct __segmented_reduce_short_brick
     mutable _BinaryOperation __binary_op;
 
     template <typename _IsFull, typename _Params, typename _Offsets, typename _Result, typename _Input,
-              typename _MaxLengthView>
+              typename _LongestLengthView>
     void
     operator()(_IsFull, const std::size_t __idx, _Params, _Offsets __offsets, _Result __result, _Input __input,
-               _MaxLengthView __max_length_view) const
+               _LongestLengthView __longest_length_view) const
     {
         using oneapi::dpl::__internal::__clamp_to_size_and_cast;
         using oneapi::dpl::__internal::__serial_accumulate;
-        using _MaxLength = oneapi::dpl::__internal::__value_t<_MaxLengthView>;
-        using __atomic_ref_t = sycl::atomic_ref<_MaxLength, sycl::memory_order::relaxed, sycl::memory_scope::device,
+        using _LongestLength = oneapi::dpl::__internal::__value_t<_LongestLengthView>;
+        using __atomic_ref_t = sycl::atomic_ref<_LongestLength, sycl::memory_order::relaxed, sycl::memory_scope::device,
                                                 sycl::access::address_space::global_space>;
 
         const _Size __begin = __clamp_to_size_and_cast<_Size>(__offsets[__idx], __input_size);
@@ -71,9 +71,10 @@ struct __segmented_reduce_short_brick
         const _Size __length = __end - __begin;
         if (__length > __short_segment_max)
         {
-            __atomic_ref_t __ref(__max_length_view[0]);
+            __atomic_ref_t __ref(__longest_length_view[0]);
 
-            __ref.fetch_max(__clamp_to_size_and_cast<_MaxLength>(__length, std::numeric_limits<_MaxLength>::max()));
+            __ref.fetch_max(
+                __clamp_to_size_and_cast<_LongestLength>(__length, std::numeric_limits<_LongestLength>::max()));
         }
         else
         {
@@ -191,24 +192,25 @@ class __segmented_reduce_chunk_tuning
     }
 
     static std::size_t
-    __chunk_size(bool __is_gpu, std::size_t __max_length)
+    __chunk_size(bool __is_gpu, std::size_t __longest_length)
     {
         // For the longest segment of length L, one work-item reduces a chunk and another combines the L / chunk
         // partials: the serial work chunk + L / chunk is the smallest at chunk = sqrt(L), rounded up to a power of two
         return __is_gpu ? std::clamp<std::size_t>(
-                              oneapi::dpl::__internal::__dpl_bit_ceil(std::size_t(std::sqrt(__max_length))),
+                              oneapi::dpl::__internal::__dpl_bit_ceil(std::size_t(std::sqrt(__longest_length))),
                               __gpu_min_chunk_size, __gpu_max_chunk_size)
                         : __cpu_chunk_size;
     }
 };
 
-// The number of chunks of a segment, 0 if it is not longer than __min_length; the counts are scanned into chunk ends
+// The number of chunks of a segment, 0 if it is not longer than __short_segment_max; the counts are scanned into chunk
+// ends
 template <typename _Size>
 struct __segmented_reduce_chunk_count
 {
     _Size __input_size = {};
-    _Size __chunk_size = {}; // chunk length
-    _Size __min_length = {}; // segments not longer than this (>= 0) have no chunks
+    _Size __chunk_size = {};        // chunk length
+    _Size __short_segment_max = {}; // segments not longer than this (>= 0) have no chunks
 
     template <typename _Bounds>
     _Size
@@ -223,11 +225,12 @@ struct __segmented_reduce_chunk_count
         static_assert(std::is_signed_v<_Size>, "The size type must be signed");
         const _Size __length = __end - __begin;
 
-        return __length > __min_length ? oneapi::dpl::__internal::__dpl_ceiling_div(__length, __chunk_size) : _Size{0};
+        return __length > __short_segment_max ? oneapi::dpl::__internal::__dpl_ceiling_div(__length, __chunk_size)
+                                              : _Size{0};
     }
 };
 
-// Reduces one chunk of a long segment. The first chunk of a segment, its head, takes the remainder of its length and
+// Reduces one chunk of a long segment. The first chunk of a segment takes the remainder of its length and
 // starts from init; every other chunk has exactly __chunk_size elements and starts from the operation on its first
 // two elements.
 template <typename _Acc, typename _Size, typename _BinaryOperation>
@@ -263,26 +266,28 @@ struct __segmented_reduce_chunk_brick
         const _Size __segment_begin = __clamp_to_size_and_cast<_Size>(__offsets[__segment_idx], __input_size);
         const _Size __segment_end = __clamp_to_size_and_cast<_Size>(__offsets[__segment_idx + 1], __input_size);
 
-        // Head length: the remainder after the full chunks, in [1, __chunk_size]
-        const _Size __head_length = (__segment_end - __segment_begin) -
-                                    (__chunk_ends[__segment_idx] - __segment_first_chunk - 1) * __chunk_size;
+        // First chunk length: the remainder after the full chunks, in [1, __chunk_size]
+        const _Size __first_chunk_length = (__segment_end - __segment_begin) -
+                                           (__chunk_ends[__segment_idx] - __segment_first_chunk - 1) * __chunk_size;
 
         // One loop for every chunk, so sub-group work-items do not diverge into two long loops
         const _Size __chunk_idx_in_segment = __chunk_idx - __segment_first_chunk;
-        const bool __is_head = __chunk_idx_in_segment == 0;
+        const bool __is_first_chunk = __chunk_idx_in_segment == 0;
         const _Size __chunk_begin =
-            __is_head ? __segment_begin : __segment_begin + __head_length + (__chunk_idx_in_segment - 1) * __chunk_size;
-        const _Size __chunk_end = __is_head ? __segment_begin + __head_length : __chunk_begin + __chunk_size;
+            __is_first_chunk ? __segment_begin
+                             : __segment_begin + __first_chunk_length + (__chunk_idx_in_segment - 1) * __chunk_size;
+        const _Size __chunk_end =
+            __is_first_chunk ? __segment_begin + __first_chunk_length : __chunk_begin + __chunk_size;
 
-        // Chunks other than the head start from op(first two elements), as std::reduce does: an accumulator made from a
-        // lone element may mean something else to the op. The elements are not converted to the accumulator type,
+        // Chunks other than the first start from op(first two elements), as std::reduce does: an accumulator made from
+        // a lone element may mean something else to the op. The elements are not converted to the accumulator type,
         // unlike in __reduce_pair: this path takes any types, whose accumulator may not be made from an element
         _Acc __start = __init;
-        if (!__is_head)
+        if (!__is_first_chunk)
             __start = std::invoke(__binary_op, __input[__chunk_begin], __input[__chunk_begin + 1]);
 
-        __chunk_partials[__idx] = __serial_accumulate<_Acc>(__input, __chunk_begin + (__is_head ? 0 : 2), __chunk_end,
-                                                            std::move(__start), __binary_op);
+        __chunk_partials[__idx] = __serial_accumulate<_Acc>(__input, __chunk_begin + (__is_first_chunk ? 0 : 2),
+                                                            __chunk_end, std::move(__start), __binary_op);
     }
 };
 
@@ -303,14 +308,15 @@ struct __segmented_reduce_combine_brick
     {
         using oneapi::dpl::__internal::__serial_accumulate;
 
-        const _Size __first = __idx == 0 ? _Size{0} : __chunk_ends[__idx - 1];
+        const _Size __first_chunk = __idx == 0 ? _Size{0} : __chunk_ends[__idx - 1];
 
         // No chunks: the segment is short and already reduced. Unsorted offsets may give more chunks than computed; the
         // results are then unspecified
-        const _Size __last = std::min(__chunk_ends[__idx], __max_chunks);
-        if (__first < __last)
-            __result[__idx] = __serial_accumulate<_Acc>(__chunk_partials, std::size_t(__first) + 1, std::size_t(__last),
-                                                        __chunk_partials[__first], __binary_op);
+        const _Size __last_chunk = std::min(__chunk_ends[__idx], __max_chunks);
+        if (__first_chunk < __last_chunk)
+            __result[__idx] =
+                __serial_accumulate<_Acc>(__chunk_partials, std::size_t(__first_chunk) + 1, std::size_t(__last_chunk),
+                                          __chunk_partials[__first_chunk], __binary_op);
     }
 };
 
@@ -373,9 +379,10 @@ struct __segmented_reduce_flat_tuning
     static std::size_t
     __compute_max_work_group_size(const sycl::queue& __q, const __segmented_reduce_sub_group_sizes __sub_group_sizes)
     {
-        return std::max<std::size_t>(__sub_group_sizes.second,
+        const std::size_t __max_sub_group_size = __sub_group_sizes.second;
+        return std::max<std::size_t>(__max_sub_group_size,
                                      oneapi::dpl::__internal::__max_work_group_size(__q, __work_group_size_limit) /
-                                         __sub_group_sizes.second * __sub_group_sizes.second);
+                                         __max_sub_group_size * __max_sub_group_size);
     }
 
     // Whole segments up to this many elements get a lane each: cheaper than a sub-group per segment
@@ -430,9 +437,9 @@ class __segmented_reduce_flat_in_work_group_kernel;
 template <typename... _Name>
 class __segmented_reduce_flat_tail_kernel;
 
-// Local memory of the first kernel for combining the pieces of a work-group (none unless _InWorkGroup): head and tail
-// partials, tail segments and head states, per piece
-template <bool _InWorkGroup, typename _Acc, typename _Size>
+// Local memory of the first kernel for combining the pieces of a work-group (none unless _CombineInWorkGroup): head
+// and tail partials, tail segments and head states, per piece
+template <bool _CombineInWorkGroup, typename _Acc, typename _Size>
 struct __segmented_reduce_flat_local
 {
     __segmented_reduce_flat_local(sycl::handler&, std::size_t) {}
@@ -579,8 +586,9 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         // A piece is the work of a sub-group of the largest supported size. A work-group has at least that many
         // sub-groups, so piece i goes to sub-group i and the others idle. Thus the pieces do not depend on the
         // actual sub-group size
-        const std::uint32_t __pieces_per_work_group = __work_group_size / __sub_group_sizes.second;
-        const std::uint32_t __piece_size = __inputs_per_item * __sub_group_sizes.second;
+        const std::uint32_t __max_sub_group_size = __sub_group_sizes.second;
+        const std::uint32_t __pieces_per_work_group = __work_group_size / __max_sub_group_size;
+        const std::uint32_t __piece_size = __inputs_per_item * __max_sub_group_size;
         const std::uint32_t __num_pieces = __num_work_groups * __pieces_per_work_group;
 
         // Second-kernel units: work-groups when pieces are combined in local memory, else pieces
@@ -590,30 +598,30 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
             __combine_in_work_group ? __piece_size * __pieces_per_work_group : __piece_size;
 
         // Tail segment of each unit, then head partials and tail partials, in one storage of the more aligned type
-        using _StorageUnit = std::conditional_t<(alignof(_Acc) > alignof(_Size)), _Acc, _Size>;
+        using _StorageWord = std::conditional_t<(alignof(_Acc) > alignof(_Size)), _Acc, _Size>;
         const std::uint32_t __segment_slots =
-            oneapi::dpl::__internal::__dpl_ceiling_div(__num_units * sizeof(_Size), sizeof(_StorageUnit));
+            oneapi::dpl::__internal::__dpl_ceiling_div(__num_units * sizeof(_Size), sizeof(_StorageWord));
         const std::size_t __head_tail_slots =
-            oneapi::dpl::__internal::__dpl_ceiling_div(2 * __num_units * sizeof(_Acc), sizeof(_StorageUnit));
-        __device_storage<_StorageUnit> __units_storage(__q, __segment_slots + __head_tail_slots);
+            oneapi::dpl::__internal::__dpl_ceiling_div(2 * __num_units * sizeof(_Acc), sizeof(_StorageWord));
+        __device_storage<_StorageWord> __units_storage(__q, __segment_slots + __head_tail_slots);
 
         // First kernel, with or without combining in the work-group; the variant without sets up no local memory
-        auto __pieces = [&](auto __in_work_group_tag) {
-            constexpr bool __in_work_group_v = decltype(__in_work_group_tag)::value;
+        auto __pieces = [&](auto __combine_in_work_group_tag) {
+            constexpr bool __combine_in_work_group_v = decltype(__combine_in_work_group_tag)::value;
 
             return __q.submit([&](sycl::handler& __cgh) {
                 oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
                 auto __units_acc = __get_accessor(sycl::write_only, __units_storage, __cgh, __dpl_sycl::__no_init{});
 
-                const __segmented_reduce_flat_local<__in_work_group_v, _Acc, _Size> __local(__cgh,
-                                                                                            __pieces_per_work_group);
+                const __segmented_reduce_flat_local<__combine_in_work_group_v, _Acc, _Size> __local(
+                    __cgh, __pieces_per_work_group);
 
-                __cgh.parallel_for<std::conditional_t<__in_work_group_v, _InWorkGroupName, _Name>...>(
+                __cgh.parallel_for<std::conditional_t<__combine_in_work_group_v, _InWorkGroupName, _Name>...>(
                     sycl::nd_range<1>(sycl::range<1>(std::size_t(__num_work_groups) * __work_group_size),
                                       sycl::range<1>(__work_group_size)),
                     [=, *this](sycl::nd_item<1> __item)
                         [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_req_sub_group_size_device())]] {
-                            _Size* const __tail_segment_of = reinterpret_cast<_Size*>(__units_acc.__data());
+                            _Size* const __tail_segments = reinterpret_cast<_Size*>(__units_acc.__data());
                             _Acc* const __heads = reinterpret_cast<_Acc*>(__units_acc.__data() + __segment_slots);
                             _Acc* const __tails = __heads + __num_units;
 
@@ -644,24 +652,24 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                                 __reduce_piece(__sg, __sg_size, __input, __offsets, __result, __input_size,
                                                __num_segments, __piece_begin, __piece_end, __parts);
 
-                            if constexpr (__in_work_group_v)
+                            if constexpr (__combine_in_work_group_v)
                                 __combine_pieces_in_work_group(__item, __sg_size, __sg_id, __lane, __work_group_id,
                                                                __pieces_per_work_group, __num_segments, __parts,
-                                                               __local, __result, __heads, __tails, __tail_segment_of);
+                                                               __local, __result, __heads, __tails, __tail_segments);
                             else if (__has_piece)
                                 __store_piece_parts(__lane, __piece, __num_segments, __parts, __heads, __tails,
-                                                    __tail_segment_of);
+                                                    __tail_segments);
                         });
             });
         };
 
-        sycl::event __event = __combine_in_work_group ? __pieces(/*__in_work_group_tag = */ std::true_type{})
-                                                      : __pieces(/*__in_work_group_tag = */ std::false_type{});
+        sycl::event __event = __combine_in_work_group ? __pieces(/*__combine_in_work_group_tag = */ std::true_type{})
+                                                      : __pieces(/*__combine_in_work_group_tag = */ std::false_type{});
 
         // A sub-group per unit combines the unit's tail with the following heads of its segment; none for one unit
         if (__num_units > 1)
         {
-            const std::uint32_t __num_tail_sub_groups = __max_work_group_size / __sub_group_sizes.second;
+            const std::uint32_t __num_tail_sub_groups = __max_work_group_size / __max_sub_group_size;
             const std::size_t __num_tail_work_groups =
                 oneapi::dpl::__internal::__dpl_ceiling_div(__num_units, __num_tail_sub_groups);
 
@@ -698,7 +706,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
   private:
     // Whether lanes may load vectors from a pointer input: not where sycl::vec::load is broken
     static constexpr bool
-    __vector_loads()
+    __vector_loads_supported()
     {
 #if _ONEDPL_SYCL2020_VEC_LOAD_BROKEN
         return false;
@@ -739,24 +747,24 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
             return __input[__piece_begin + _Size(__index_in_piece)];
     }
 
-    // Reduces [__first, __last) of the piece (non-empty) over the sub-group onto lane 0, lanes interleaved for
-    // coalescing; a segment start adds the init
+    // Reduces [__first_in_piece, __last_in_piece) of the piece (non-empty) over the sub-group onto lane 0, lanes
+    // interleaved for coalescing; a segment start adds the init
     template <typename _SubGroup, typename _Size, typename _Input>
     _Acc
     __reduce_by_sub_group(const _SubGroup __sg, const std::uint32_t __sub_group_size, const _Size __piece_begin,
-                          const std::uint32_t __first, const std::uint32_t __last, const bool __is_first,
-                          const _Input __input) const
+                          const std::uint32_t __first_in_piece, const std::uint32_t __last_in_piece,
+                          const bool __starts_in_piece, const _Input __input) const
     {
         const std::uint32_t __lane = __sg.get_local_linear_id();
 
         // At least two values per lane, so that an accumulator never starts from a lone element; idle lanes hold the
         // init, unused
-        std::uint32_t __active = std::min(__sub_group_size, (__last - __first) / 2);
+        std::uint32_t __active = std::min(__sub_group_size, (__last_in_piece - __first_in_piece) / 2);
         oneapi::dpl::__internal::__lazy_ctor_storage<_Acc> __acc;
 
         // With a pointer input, lanes load aligned vectors; the unaligned head and tail go to lane 0
         bool __by_vectors = false;
-        if constexpr (__has_pointer_begin_v<_Input> && __vector_loads())
+        if constexpr (__has_pointer_begin_v<_Input> && __vector_loads_supported())
         {
             using _T = std::remove_cv_t<std::remove_pointer_t<decltype(__input.begin())>>;
 
@@ -771,12 +779,13 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
 
                 constexpr std::uint32_t __vector_bytes = sizeof(_V);
                 const std::uint32_t __misalignment =
-                    std::uint32_t(reinterpret_cast<std::uintptr_t>(__piece_data + __first) % __vector_bytes);
+                    std::uint32_t(reinterpret_cast<std::uintptr_t>(__piece_data + __first_in_piece) % __vector_bytes);
 
-                // First vector-aligned index, at most __last
-                const std::uint32_t __aligned_first = std::min<std::uint32_t>(
-                    __last, __first + (__vector_bytes - __misalignment) % __vector_bytes / sizeof(_T));
-                const std::uint32_t __num_vectors = (__last - __aligned_first) / __vector_width;
+                // First vector-aligned index, at most __last_in_piece
+                const std::uint32_t __aligned_first =
+                    std::min<std::uint32_t>(__last_in_piece, __first_in_piece + (__vector_bytes - __misalignment) %
+                                                                                    __vector_bytes / sizeof(_T));
+                const std::uint32_t __num_vectors = (__last_in_piece - __aligned_first) / __vector_width;
                 if (__num_vectors >= _Tuning::__min_vectors)
                 {
                     __by_vectors = true;
@@ -803,9 +812,10 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                     // Unaligned head and tail, at most three elements each (one for 8 bytes), to lane 0
                     if (__lane == 0)
                     {
-                        for (std::uint32_t __i = __first; __i < __aligned_first; ++__i)
+                        for (std::uint32_t __i = __first_in_piece; __i < __aligned_first; ++__i)
                             __acc.__v = __reduce_pair<_Acc>(__acc.__v, __piece_data[__i], __binary_op);
-                        for (std::uint32_t __i = __aligned_first + __vector_width * __num_vectors; __i < __last; ++__i)
+                        for (std::uint32_t __i = __aligned_first + __vector_width * __num_vectors;
+                             __i < __last_in_piece; ++__i)
                             __acc.__v = __reduce_pair<_Acc>(__acc.__v, __piece_data[__i], __binary_op);
                     }
                 }
@@ -814,12 +824,12 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
 
         if (!__by_vectors && __lane < __active)
         {
-            const std::uint32_t __i = __first + __lane;
+            const std::uint32_t __i = __first_in_piece + __lane;
 
             __acc.__setup(__fold_strided(
                 __reduce_pair<_Acc>(__element(__input, __piece_begin, __i),
                                     __element(__input, __piece_begin, __i + __active), __binary_op),
-                __i + 2 * __active, __last, __active,
+                __i + 2 * __active, __last_in_piece, __active,
                 [&](std::uint32_t __j) { return __element(__input, __piece_begin, __j); }, __binary_op));
         }
 
@@ -830,9 +840,9 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
             __acc.__v = __reduce_active_lanes<_Acc>(__sg, __sub_group_size, __acc.__v, __active, __binary_op);
 
         // A range of one element (no active lane) is that element; a segment start adds the init
-        const _Acc __total = __active > 0 ? __acc.__v : _Acc(__element(__input, __piece_begin, __first));
+        const _Acc __total = __active > 0 ? __acc.__v : _Acc(__element(__input, __piece_begin, __first_in_piece));
 
-        return __is_first ? __reduce_pair<_Acc>(__init, __total, __binary_op) : __total;
+        return __starts_in_piece ? __reduce_pair<_Acc>(__init, __total, __binary_op) : __total;
     }
 
     // Reduces the run of very short segments from __first_segment, a lane each, up to a longer one; empty and
@@ -912,10 +922,10 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         const _Size __per_item = oneapi::dpl::__internal::__dpl_ceiling_div(__num_segments, _Size(__num_items));
 
         // At most __num_segments + __num_items: no overflow
-        const _Size __first = std::min(__num_segments, _Size(__first_item) * __per_item);
-        const _Size __last = std::min(__num_segments, _Size(__first_item + __sub_group_size) * __per_item);
+        const _Size __first_segment = std::min(__num_segments, _Size(__first_item) * __per_item);
+        const _Size __last_segment = std::min(__num_segments, _Size(__first_item + __sub_group_size) * __per_item);
 
-        for (_Size __segment = __first + _Size(__sg.get_local_linear_id()); __segment < __last;
+        for (_Size __segment = __first_segment + _Size(__sg.get_local_linear_id()); __segment < __last_segment;
              __segment += _Size(__sub_group_size))
             if (__clamp_to_size_and_cast<_Size>(__offsets[__segment], __input_size) >=
                 __clamp_to_size_and_cast<_Size>(__offsets[__segment + 1], __input_size))
@@ -938,13 +948,13 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
 
         if (__part_first < __part_last)
         {
-            const bool __is_first = __begin >= __piece_begin;
+            const bool __starts_in_piece = __begin >= __piece_begin;
             const _Acc __acc = __reduce_by_sub_group(__sg, __sub_group_size, __piece_begin, __part_first, __part_last,
-                                                     __is_first, __input);
+                                                     __starts_in_piece, __input);
 
             const bool __ends_in_piece = __end <= __piece_end;
 
-            if (__is_first)
+            if (__starts_in_piece)
             {
                 if (__ends_in_piece && __lane == 0)
                     __result[__segment] = __acc;
@@ -1017,14 +1027,14 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
     static void
     __store_piece_parts(const std::uint32_t __lane, const std::uint32_t __piece, const _Size __num_segments,
                         const __piece_parts<_Size>& __parts, _Acc* const __heads, _Acc* const __tails,
-                        _Size* const __tail_segment_of)
+                        _Size* const __tail_segments)
     {
         if (__lane == 0 && __parts.__head_state != __segmented_reduce_head_state::__none)
             __heads[__piece] = __parts.__head.__v;
         if (__lane == 0 && __parts.__tail_segment < __num_segments)
             __tails[__piece] = __parts.__tail.__v;
         if (__lane == 0)
-            __tail_segment_of[__piece] = __parts.__tail_segment;
+            __tail_segments[__piece] = __parts.__tail_segment;
     }
 
     // Combines the pieces of a work-group in local memory. Piece i is that of sub-group i; the sub-groups from
@@ -1038,7 +1048,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                                    const std::uint32_t __work_group_id, const std::uint32_t __pieces_per_work_group,
                                    const _Size __num_segments, const __piece_parts<_Size>& __parts,
                                    const _Local __local, const _OutRange __result, _Acc* const __heads,
-                                   _Acc* const __tails, _Size* const __tail_segment_of) const
+                                   _Acc* const __tails, _Size* const __tail_segments) const
     {
         if (__lane == 0 && __sg_id < __pieces_per_work_group)
         {
@@ -1052,7 +1062,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
 
         // No tail unless found below; the barrier orders this before the writes after it
         if (__sg_id == 0 && __lane == 0)
-            __tail_segment_of[__work_group_id] = __num_segments;
+            __tail_segments[__work_group_id] = __num_segments;
 
         sycl::group_barrier(__item.get_group());
         if (__sg_id != 0)
@@ -1085,7 +1095,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                 if (__state != __segmented_reduce_head_state::__ends_in_piece)
                 {
                     __tails[__work_group_id] = __acc;
-                    __tail_segment_of[__work_group_id] = __tail_segment;
+                    __tail_segments[__work_group_id] = __tail_segment;
                 }
             }
         }
@@ -1104,13 +1114,13 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
     __combine_tail_with_heads(const _SubGroup __sg, const std::uint32_t __sub_group_size, const _OffsetRange __offsets,
                               const _OutRange __result, const _Size __input_size, const _Size __num_segments,
                               const std::uint32_t __unit, const std::size_t __num_units, const std::size_t __unit_size,
-                              const _Size* const __tail_segment_of, const _Acc* const __heads) const
+                              const _Size* const __tail_segments, const _Acc* const __heads) const
     {
         using oneapi::dpl::__internal::__clamp_to_size_and_cast;
 
         const std::uint32_t __lane = __sg.get_local_linear_id();
 
-        const _Size __tail_segment = __tail_segment_of[__unit];
+        const _Size __tail_segment = __tail_segments[__unit];
         if (__tail_segment >= __num_segments)
             return;
 
@@ -1252,11 +1262,11 @@ struct __segmented_reduce_work_group_tuning
     }
 };
 
-// Runs a per-segment path, whose kernel __kernel(__cgh, __flag_acc) returns once it has set up its accessors: where no
-// segment can be longer than the cap __max_length, the uncapped kernel _Name with a null __flag_acc; else the capped
-// kernel _CappedName, whose work-items raise the flag of __flag_acc for a longer segment and leave it unreduced. Waits
-// for the kernel, as the algorithm has no asynchronous interface; returns false if a segment was left unreduced: the
-// flat path then reduces all of them
+// Runs a per-segment path, whose kernel __make_kernel(__cgh, __flag_acc) returns once it has set up its accessors:
+// where no segment can be longer than the cap __length_cap, the uncapped kernel _Name with a null __flag_acc; else the
+// capped kernel _CappedName, whose work-items raise the flag of __flag_acc for a longer segment and leave it unreduced.
+// Waits for the kernel, as the algorithm has no asynchronous interface; returns false if a segment was left unreduced:
+// the flat path then reduces all of them
 template <typename _KernelName, typename _CappedKernelName>
 struct __segmented_reduce_per_segment_runner;
 
@@ -1268,25 +1278,26 @@ struct __segmented_reduce_per_segment_runner<__internal::__optional_kernel_name<
     // stores are a benign race: every writer stores true into the same element, which the kernels never read, and the
     // host loads it after the kernel has completed. Atomics on host USM would need aspect::usm_atomic_host_allocations,
     // which some GPUs lack.
-    using __segmented_reduce_long_segment_flag = __single_value_storage<bool, false>;
+    using __long_segment_flag = __single_value_storage<bool, false>;
 
-    template <typename _Size, typename _Kernel>
+    template <typename _Size, typename _MakeKernel>
     static bool
-    __run(sycl::queue& __q, const sycl::nd_range<1> __range, const _Size __input_size, const std::size_t __max_length,
-          _Kernel __kernel)
+    __run(sycl::queue& __q, const sycl::nd_range<1> __range, const _Size __input_size, const std::size_t __length_cap,
+          _MakeKernel __make_kernel)
     {
-        if (std::size_t(__input_size) <= __max_length)
+        if (std::size_t(__input_size) <= __length_cap)
         {
-            __q.submit([&](sycl::handler& __cgh) { __cgh.parallel_for<_Name...>(__range, __kernel(__cgh, nullptr)); })
+            __q.submit(
+                   [&](sycl::handler& __cgh) { __cgh.parallel_for<_Name...>(__range, __make_kernel(__cgh, nullptr)); })
                 .wait_and_throw();
             return true;
         }
 
-        __segmented_reduce_long_segment_flag __flag(__q);
+        __long_segment_flag __flag(__q);
         __q.submit([&](sycl::handler& __cgh) {
                __cgh.depends_on(__flag.__zero_done);
                __cgh.parallel_for<_CappedName...>(
-                   __range, __kernel(__cgh, __get_result_accessor(sycl::write_only, __flag, __cgh)));
+                   __range, __make_kernel(__cgh, __get_result_accessor(sycl::write_only, __flag, __cgh)));
            })
             .wait_and_throw();
         return !__flag.__load();
@@ -1332,19 +1343,19 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
             _Tuning::__work_group_size(__q, __sub_group_sizes, __input_size, __num_segments);
         // One partial per sub-group; at most work-group size / smallest sub-group size of them
         const std::uint32_t __min_sub_group_size = __sub_group_sizes.first;
-        const std::uint32_t __max_sub_groups = __work_group_size / __min_sub_group_size;
+        const std::uint32_t __max_partials = __work_group_size / __min_sub_group_size;
         const sycl::nd_range<1> __range(sycl::range<1>(std::size_t(__num_segments) * __work_group_size),
                                         sycl::range<1>(__work_group_size));
-        const std::size_t __max_length = _Tuning::__max_segment_length(__input_size);
+        const std::size_t __length_cap = _Tuning::__max_segment_length(__input_size);
         // The cap of the capped kernel, which runs only for a cap below the input size
-        const _Size __max_length_size = _Size(std::min<std::size_t>(__max_length, __input_size));
+        const _Size __length_cap_size = _Size(std::min<std::size_t>(__length_cap, __input_size));
 
         return __segmented_reduce_per_segment_runner<__internal::__optional_kernel_name<_Name...>,
                                                      __internal::__optional_kernel_name<_CappedName...>>::
-            __run(__q, __range, __input_size, __max_length, [&](sycl::handler& __cgh, auto __flag_acc) {
+            __run(__q, __range, __input_size, __length_cap, [&](sycl::handler& __cgh, auto __flag_acc) {
                 oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
                 __dpl_sycl::__local_accessor<__segmented_reduce_work_group_slot<_Acc>> __loc_slots_acc(
-                    sycl::range<1>(__max_sub_groups), __cgh);
+                    sycl::range<1>(__max_partials), __cgh);
 
                 return [=, *this](sycl::nd_item<1> __item)
                            [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_req_sub_group_size_device())]] {
@@ -1353,21 +1364,21 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
                                                     __result, __input_size, __loc_slots_acc, __input_size, [] {});
                                else
                                    __reduce_segment(__item, __work_group_size, __min_sub_group_size, __input, __offsets,
-                                                    __result, __input_size, __loc_slots_acc, __max_length_size,
+                                                    __result, __input_size, __loc_slots_acc, __length_cap_size,
                                                     [&] { __flag_acc.__data()[0] = true; });
                            };
             });
     }
 
   private:
-    // Reduces the segment of this work-group; if it is longer than __max_length, only work-item 0 calls __raise_flag
+    // Reduces the segment of this work-group; if it is longer than __length_cap, only work-item 0 calls __raise_flag
     template <typename _InRange, typename _OffsetRange, typename _OutRange, typename _Size, typename _Local,
               typename _RaiseFlag>
     void
     __reduce_segment(const sycl::nd_item<1> __item, const std::uint32_t __work_group_size,
                      const std::uint32_t __min_sub_group_size, const _InRange __input, const _OffsetRange __offsets,
                      const _OutRange __result, const _Size __input_size, const _Local __loc_slots_acc,
-                     const _Size __max_length, _RaiseFlag __raise_flag) const
+                     const _Size __length_cap, _RaiseFlag __raise_flag) const
     {
         using oneapi::dpl::__internal::__clamp_to_size_and_cast;
 
@@ -1386,7 +1397,7 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
         }
 
         // Also uniform; the flat path reduces this segment
-        if (__end - __begin > __max_length)
+        if (__end - __begin > __length_cap)
         {
             if (__local_id == 0)
                 __raise_flag();
@@ -1396,9 +1407,9 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
         // Work-item 0 starts from op(init, first element); work-items past the length load the first element to stay
         // in bounds, and __active excludes them below
         const std::uint32_t __length = __end - __begin;
-        const std::uint32_t __first = __local_id < __length ? __local_id : 0;
+        const std::uint32_t __load_index = __local_id < __length ? __local_id : 0;
         _Acc __acc = __local_id == 0 ? __reduce_pair<_Acc>(__init, __input[__begin], __binary_op)
-                                     : _Acc(__input[__begin + __first]);
+                                     : _Acc(__input[__begin + __load_index]);
         // Up to two work-groups long, a work-item has at most one more element; a plain step is cheaper than the fold
         if (__length > 2 * __work_group_size)
             __acc = __fold_strided(
@@ -1526,18 +1537,19 @@ struct __segmented_reduce_sub_group_submitter<_Acc, __internal::__optional_kerne
             __segmented_reduce_flat_tuning::__compute_max_work_group_size(__q, __sub_group_sizes);
         // A work-group takes as many segments as it has sub-groups of the largest supported size; with smaller
         // sub-groups it has more of them, and the surplus ones idle
-        const std::uint32_t __segments_per_work_group = __work_group_size / __sub_group_sizes.second;
+        const std::uint32_t __max_sub_group_size = __sub_group_sizes.second;
+        const std::uint32_t __segments_per_work_group = __work_group_size / __max_sub_group_size;
         const std::size_t __num_work_groups =
             oneapi::dpl::__internal::__dpl_ceiling_div(std::size_t(__num_segments), __segments_per_work_group);
         const sycl::nd_range<1> __range(sycl::range<1>(__num_work_groups * __work_group_size),
                                         sycl::range<1>(__work_group_size));
-        const std::size_t __max_length = _Tuning::__max_segment_length(__input_size);
+        const std::size_t __length_cap = _Tuning::__max_segment_length(__input_size);
         // The cap of the capped kernel, which runs only for a cap below the input size
-        const _Size __max_length_size = _Size(std::min<std::size_t>(__max_length, __input_size));
+        const _Size __length_cap_size = _Size(std::min<std::size_t>(__length_cap, __input_size));
 
         return __segmented_reduce_per_segment_runner<__internal::__optional_kernel_name<_Name...>,
                                                      __internal::__optional_kernel_name<_CappedName...>>::
-            __run(__q, __range, __input_size, __max_length, [&](sycl::handler& __cgh, auto __flag_acc) {
+            __run(__q, __range, __input_size, __length_cap, [&](sycl::handler& __cgh, auto __flag_acc) {
                 oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
 
                 return [=, *this](sycl::nd_item<1> __item)
@@ -1547,20 +1559,20 @@ struct __segmented_reduce_sub_group_submitter<_Acc, __internal::__optional_kerne
                                                     __input_size, __num_segments, __input_size, [] {});
                                else
                                    __reduce_segment(__item, __segments_per_work_group, __input, __offsets, __result,
-                                                    __input_size, __num_segments, __max_length_size,
+                                                    __input_size, __num_segments, __length_cap_size,
                                                     [&] { __flag_acc.__data()[0] = true; });
                            };
             });
     }
 
   private:
-    // Reduces the segment of this sub-group; if it is longer than __max_length, only lane 0 calls __raise_flag.
+    // Reduces the segment of this sub-group; if it is longer than __length_cap, only lane 0 calls __raise_flag.
     // Sub-groups beyond the segments of their work-group idle
     template <typename _InRange, typename _OffsetRange, typename _OutRange, typename _Size, typename _RaiseFlag>
     void
     __reduce_segment(const sycl::nd_item<1> __item, const std::uint32_t __segments_per_work_group,
                      const _InRange __input, const _OffsetRange __offsets, const _OutRange __result,
-                     const _Size __input_size, const _Size __num_segments, const _Size __max_length,
+                     const _Size __input_size, const _Size __num_segments, const _Size __length_cap,
                      _RaiseFlag __raise_flag) const
     {
         using oneapi::dpl::__internal::__clamp_to_size_and_cast;
@@ -1585,7 +1597,7 @@ struct __segmented_reduce_sub_group_submitter<_Acc, __internal::__optional_kerne
         }
 
         // Left to the flat path
-        if (__end - __begin > __max_length)
+        if (__end - __begin > __length_cap)
         {
             if (__lane == 0)
                 __raise_flag();
@@ -1595,9 +1607,9 @@ struct __segmented_reduce_sub_group_submitter<_Acc, __internal::__optional_kerne
         // Lane 0 starts from op(init, first element); lanes past the length load the first element to stay in bounds,
         // and the active lane count excludes them below
         const std::uint32_t __length = __end - __begin;
-        const std::uint32_t __first = __lane < __length ? __lane : 0;
-        _Acc __acc =
-            __lane == 0 ? __reduce_pair<_Acc>(__init, __input[__begin], __binary_op) : _Acc(__input[__begin + __first]);
+        const std::uint32_t __load_index = __lane < __length ? __lane : 0;
+        _Acc __acc = __lane == 0 ? __reduce_pair<_Acc>(__init, __input[__begin], __binary_op)
+                                 : _Acc(__input[__begin + __load_index]);
         __acc = __fold_strided(
             __acc, __lane + __sg_size, __length, __sg_size, [&](std::uint32_t __i) { return __input[__begin + __i]; },
             __binary_op);
@@ -1662,9 +1674,8 @@ struct __parallel_reduce_by_segment_offsets
                                 __num_segments, __init, __binary_op))
             return;
 
-        if (__try_reduce_without_device_scope_atomics(_BackendTag{}, __exec, __q, __device, __is_gpu, __input,
-                                                      __offsets, __result, __input_size, __num_segments, __init,
-                                                      __binary_op))
+        if (__try_reduce_without_atomics(_BackendTag{}, __exec, __q, __device, __is_gpu, __input, __offsets, __result,
+                                         __input_size, __num_segments, __init, __binary_op))
             return;
 
         __reduce_short_and_long_segments(_BackendTag{}, __exec, __q, __is_gpu, __input, __offsets, __result,
@@ -1688,7 +1699,8 @@ struct __parallel_reduce_by_segment_offsets
             const __segmented_reduce_sub_group_sizes __sub_group_sizes =
                 __is_gpu ? oneapi::dpl::__internal::__min_max_sub_group_size(__q)
                          : __segmented_reduce_sub_group_sizes(0, 0);
-            if (__sub_group_sizes.second != 0)
+            const std::uint32_t __max_sub_group_size = __sub_group_sizes.second;
+            if (__max_sub_group_size != 0)
             {
                 using _CustomName = oneapi::dpl::__internal::__policy_kernel_name<_ExecutionPolicy>;
 
@@ -1719,11 +1731,10 @@ struct __parallel_reduce_by_segment_offsets
     template <typename _BackendTag, typename _ExecutionPolicy, typename _InRange, typename _OffsetRange,
               typename _OutRange, typename _Size, typename _BinaryOperation>
     static bool
-    __try_reduce_without_device_scope_atomics(_BackendTag, _ExecutionPolicy&& __exec, sycl::queue& __q,
-                                              const sycl::device& __device, const bool __is_gpu, _InRange& __input,
-                                              _OffsetRange& __offsets, _OutRange& __result, const _Size __input_size,
-                                              const _Size __num_segments, const _Acc& __init,
-                                              _BinaryOperation __binary_op)
+    __try_reduce_without_atomics(_BackendTag, _ExecutionPolicy&& __exec, sycl::queue& __q, const sycl::device& __device,
+                                 const bool __is_gpu, _InRange& __input, _OffsetRange& __offsets, _OutRange& __result,
+                                 const _Size __input_size, const _Size __num_segments, const _Acc& __init,
+                                 _BinaryOperation __binary_op)
     {
         if (oneapi::dpl::__internal::__has_device_scope_atomics(__device))
             return false;
@@ -1733,7 +1744,7 @@ struct __parallel_reduce_by_segment_offsets
                                                   make_wrapped_policy<__segmented_reduce_init_wrapper>(__exec),
                                                   __result, std::size_t(__num_segments), __init);
         __reduce_in_chunks(_BackendTag{}, __exec, __q, __is_gpu, __input, __offsets, __result, __input_size,
-                           __num_segments, __init, __binary_op, _Size{0}, __input_size, __num_segments);
+                           __num_segments, _Size{0}, __input_size, __num_segments, __init, __binary_op);
 
         return true;
     }
@@ -1749,14 +1760,14 @@ struct __parallel_reduce_by_segment_offsets
     {
         // Short segments by a work-item each, which also writes the empty ones; the longer ones in chunks
         const _Size __short_segment_max = _ChunkTuning::__short_segment_max(__is_gpu);
-        const _Size __max_length =
+        const _Size __longest_length =
             __reduce_short_segments(_BackendTag{}, __exec, __q, __input, __offsets, __result, __input_size,
                                     __num_segments, __short_segment_max, __init, __binary_op);
         // At most __input_size / __short_segment_max segments are longer than __short_segment_max
-        if (__max_length > 0)
+        if (__longest_length > 0)
             __reduce_in_chunks(_BackendTag{}, __exec, __q, __is_gpu, __input, __offsets, __result, __input_size,
-                               __num_segments, __init, __binary_op, __short_segment_max, __max_length,
-                               __input_size / __short_segment_max);
+                               __num_segments, __short_segment_max, __longest_length,
+                               __input_size / __short_segment_max, __init, __binary_op);
     }
 
     // GPU, arithmetic types: a sub-group or a work-group per segment for a small or mid-size input, else the flat path
@@ -1817,27 +1828,27 @@ struct __parallel_reduce_by_segment_offsets
     {
         // The longest segment length, raised by atomics: 32 bits, as every device has such atomics;
         // the brick caps a longer length, which the chunk size ignores
-        __single_value_storage<std::uint32_t, /*_ByAtomics*/ true> __max_length_storage(__q);
-        __parallel_for(_BackendTag{}, __exec, __max_length_storage.__zero_done,
+        __single_value_storage<std::uint32_t, /*_ByAtomics*/ true> __longest_length_storage(__q);
+        __parallel_for(_BackendTag{}, __exec, __longest_length_storage.__zero_done,
                        __segmented_reduce_short_brick<_Acc, _Size, _BinaryOperation>{__input_size, __short_segment_max,
                                                                                      __init, __binary_op},
-                       __num_segments, __offsets, __result, __input, __max_length_storage.__all_view())
+                       __num_segments, __offsets, __result, __input, __longest_length_storage.__all_view())
             .event()
             .wait_and_throw();
 
-        return __max_length_storage.__load();
+        return __longest_length_storage.__load();
     }
 
-    // Reduces segments longer than __min_length in chunks; __max_long_segments bounds their number
+    // Reduces segments longer than __short_segment_max in chunks; __max_long_segments bounds their number
     template <typename _BackendTag, typename _ExecutionPolicy, typename _InRange, typename _OffsetRange,
               typename _OutRange, typename _Size, typename _BinaryOperation>
     static void
     __reduce_in_chunks(_BackendTag, _ExecutionPolicy&& __exec, sycl::queue& __q, const bool __is_gpu, _InRange& __input,
                        _OffsetRange& __offsets, _OutRange& __result, const _Size __input_size,
-                       const _Size __num_segments, const _Acc& __init, _BinaryOperation __binary_op,
-                       const _Size __min_length, const _Size __max_length, const _Size __max_long_segments)
+                       const _Size __num_segments, const _Size __short_segment_max, const _Size __longest_length,
+                       const _Size __max_long_segments, const _Acc& __init, _BinaryOperation __binary_op)
     {
-        const _Size __chunk_size = _ChunkTuning::__chunk_size(__is_gpu, __max_length);
+        const _Size __chunk_size = _ChunkTuning::__chunk_size(__is_gpu, __longest_length);
 
         // Chunk ends per segment: inclusive scan of chunk counts; its event keeps the temporaries alive until combining
         __block_storage<_Size, 0> __chunk_ends(__q, __num_segments);
@@ -1847,7 +1858,7 @@ struct __parallel_reduce_by_segment_offsets
             oneapi::dpl::__ranges::make_zip_view(oneapi::dpl::__ranges::take_view_simple(__offsets, __num_segments),
                                                  oneapi::dpl::__ranges::drop_view_simple(__offsets, _Size{1})),
             __chunk_ends.__all_view(), __num_segments,
-            __segmented_reduce_chunk_count<_Size>{__input_size, __chunk_size, __min_length},
+            __segmented_reduce_chunk_count<_Size>{__input_size, __chunk_size, __short_segment_max},
             unseq_backend::__no_init_value<_Size>{}, std::plus<_Size>{}, /*_Inclusive=*/std::true_type{});
 
         // At most __input_size / __chunk_size + 1 chunks per segment, unless the offsets are not ordered
