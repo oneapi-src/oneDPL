@@ -172,12 +172,6 @@ struct __single_value_storage : public __combined_storage<_ValueType>
 template <typename _ValueType>
 using __atomic_result_storage = __single_value_storage<_ValueType, true>;
 
-// A flag that the sub-group and work-group kernels raise for a segment longer than their cap. The concurrent plain
-// stores are a benign race: every writer stores true into the same element, which the kernels never read, and the
-// host loads it after the kernel has completed. Atomics on host USM would need aspect::usm_atomic_host_allocations,
-// which some GPUs lack.
-using __segmented_reduce_long_segment_flag = __single_value_storage<bool, false>;
-
 template <typename _Name>
 class __segmented_reduce_fill_wrapper;
 
@@ -1259,6 +1253,47 @@ struct __segmented_reduce_work_group_tuning
     }
 };
 
+// Runs a per-segment path, whose kernel __kernel(__cgh, __flag_acc) returns once it has set up its accessors: where no
+// segment can be longer than the cap __max_length, the uncapped kernel _Name with a null __flag_acc; else the capped
+// kernel _CappedName, whose work-items raise the flag of __flag_acc for a longer segment and leave it unreduced. Waits
+// for the kernel, as the algorithm has no asynchronous interface; returns false if a segment was left unreduced: the
+// flat path then reduces all of them
+template <typename _KernelName, typename _CappedKernelName>
+struct __segmented_reduce_per_segment_runner;
+
+template <typename... _Name, typename... _CappedName>
+struct __segmented_reduce_per_segment_runner<__internal::__optional_kernel_name<_Name...>,
+                                             __internal::__optional_kernel_name<_CappedName...>>
+{
+    // A flag that the sub-group and work-group kernels raise for a segment longer than their cap. The concurrent plain
+    // stores are a benign race: every writer stores true into the same element, which the kernels never read, and the
+    // host loads it after the kernel has completed. Atomics on host USM would need aspect::usm_atomic_host_allocations,
+    // which some GPUs lack.
+    using __segmented_reduce_long_segment_flag = __single_value_storage<bool, false>;
+
+    template <typename _Size, typename _Kernel>
+    static bool
+    __run(sycl::queue& __q, const sycl::nd_range<1> __range, const _Size __input_size, const std::size_t __max_length,
+          _Kernel __kernel)
+    {
+        if (std::size_t(__input_size) <= __max_length)
+        {
+            __q.submit([&](sycl::handler& __cgh) { __cgh.parallel_for<_Name...>(__range, __kernel(__cgh, nullptr)); })
+                .wait_and_throw();
+            return true;
+        }
+
+        __segmented_reduce_long_segment_flag __flag(__q);
+        __q.submit([&](sycl::handler& __cgh) {
+               __cgh.depends_on(__flag.__zero_done);
+               __cgh.parallel_for<_CappedName...>(
+                   __range, __kernel(__cgh, __get_result_accessor(sycl::write_only, __flag, __cgh)));
+           })
+            .wait_and_throw();
+        return !__flag.__load();
+    }
+};
+
 // A slot of the local memory of the work-group per segment path: the partial of a sub-group, and in slot 0 also the
 // number of active sub-groups where the sub-group size is not known at compile time. Both share one accessor, as a
 // second accessor slows down small inputs
@@ -1302,53 +1337,27 @@ struct __segmented_reduce_work_group_submitter<_Acc, __internal::__optional_kern
         const sycl::nd_range<1> __range(sycl::range<1>(std::size_t(__num_segments) * __work_group_size),
                                         sycl::range<1>(__work_group_size));
         const std::size_t __max_length = _Tuning::__max_segment_length(__input_size);
+        // The cap of the capped kernel, which runs only for a cap below the input size
+        const _Size __max_length_size = _Size(std::min<std::size_t>(__max_length, __input_size));
 
-        // No segment is longer than the input: no cap, no flag
-        if (std::size_t(__input_size) <= __max_length)
-        {
-            sycl::event __event = __q.submit([&](sycl::handler& __cgh) {
+        return __segmented_reduce_per_segment_runner<__internal::__optional_kernel_name<_Name...>,
+                                                     __internal::__optional_kernel_name<_CappedName...>>::
+            __run(__q, __range, __input_size, __max_length, [&](sycl::handler& __cgh, auto __flag_acc) {
                 oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
                 __dpl_sycl::__local_accessor<__segmented_reduce_work_group_slot<_Acc>> __loc_slots_acc(
                     sycl::range<1>(__max_sub_groups), __cgh);
 
-                __cgh.parallel_for<_Name...>(
-                    __range, [=, *this](sycl::nd_item<1> __item)
-                                 [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_req_sub_group_size_device())]] {
-                                     __reduce_segment(__item, __work_group_size, __min_sub_group_size, __input,
-                                                      __offsets, __result, __input_size, __loc_slots_acc,
-                                                      /*__max_length*/ __input_size, /*__raise_flag*/ [] {});
-                                 });
+                return [=, *this](sycl::nd_item<1> __item)
+                           [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_req_sub_group_size_device())]] {
+                               if constexpr (std::is_null_pointer_v<decltype(__flag_acc)>)
+                                   __reduce_segment(__item, __work_group_size, __min_sub_group_size, __input, __offsets,
+                                                    __result, __input_size, __loc_slots_acc, __input_size, [] {});
+                               else
+                                   __reduce_segment(__item, __work_group_size, __min_sub_group_size, __input, __offsets,
+                                                    __result, __input_size, __loc_slots_acc, __max_length_size,
+                                                    [&] { __flag_acc.__data()[0] = true; });
+                           };
             });
-
-            // Wait: the algorithm has no asynchronous interface
-            __event.wait_and_throw();
-
-            return true;
-        }
-
-        __segmented_reduce_long_segment_flag __flag(__q);
-        sycl::event __event = __q.submit([&](sycl::handler& __cgh) {
-            oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
-            __dpl_sycl::__local_accessor<__segmented_reduce_work_group_slot<_Acc>> __loc_slots_acc(
-                sycl::range<1>(__max_sub_groups), __cgh);
-            auto __flag_acc = __get_result_accessor(sycl::write_only, __flag, __cgh);
-            const _Size __max_length_size = _Size(__max_length);
-
-            __cgh.depends_on(__flag.__zero_done);
-
-            __cgh.parallel_for<_CappedName...>(
-                __range, [=, *this](sycl::nd_item<1> __item)
-                             [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_req_sub_group_size_device())]] {
-                                 __reduce_segment(__item, __work_group_size, __min_sub_group_size, __input, __offsets,
-                                                  __result, __input_size, __loc_slots_acc, __max_length_size,
-                                                  [&] { __flag_acc.__data()[0] = true; });
-                             });
-        });
-
-        // Wait: the algorithm has no asynchronous interface
-        __event.wait_and_throw();
-
-        return !__flag.__load();
     }
 
   private:
@@ -1524,49 +1533,25 @@ struct __segmented_reduce_sub_group_submitter<_Acc, __internal::__optional_kerne
         const sycl::nd_range<1> __range(sycl::range<1>(__num_work_groups * __work_group_size),
                                         sycl::range<1>(__work_group_size));
         const std::size_t __max_length = _Tuning::__max_segment_length(__input_size);
+        // The cap of the capped kernel, which runs only for a cap below the input size
+        const _Size __max_length_size = _Size(std::min<std::size_t>(__max_length, __input_size));
 
-        // No segment is longer than the input: no cap, no flag
-        if (std::size_t(__input_size) <= __max_length)
-        {
-            sycl::event __event = __q.submit([&](sycl::handler& __cgh) {
+        return __segmented_reduce_per_segment_runner<__internal::__optional_kernel_name<_Name...>,
+                                                     __internal::__optional_kernel_name<_CappedName...>>::
+            __run(__q, __range, __input_size, __max_length, [&](sycl::handler& __cgh, auto __flag_acc) {
                 oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
 
-                __cgh.parallel_for<_Name...>(
-                    __range, [=, *this](sycl::nd_item<1> __item)
-                                 [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_req_sub_group_size_device())]] {
-                                     __reduce_segment(__item, __segments_per_work_group, __input, __offsets, __result,
-                                                      __input_size, __num_segments, /*__max_length*/ __input_size,
-                                                      /*__raise_flag*/ [] {});
-                                 });
+                return [=, *this](sycl::nd_item<1> __item)
+                           [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_req_sub_group_size_device())]] {
+                               if constexpr (std::is_null_pointer_v<decltype(__flag_acc)>)
+                                   __reduce_segment(__item, __segments_per_work_group, __input, __offsets, __result,
+                                                    __input_size, __num_segments, __input_size, [] {});
+                               else
+                                   __reduce_segment(__item, __segments_per_work_group, __input, __offsets, __result,
+                                                    __input_size, __num_segments, __max_length_size,
+                                                    [&] { __flag_acc.__data()[0] = true; });
+                           };
             });
-
-            // Wait: the algorithm has no asynchronous interface
-            __event.wait_and_throw();
-
-            return true;
-        }
-
-        __segmented_reduce_long_segment_flag __flag(__q);
-        sycl::event __event = __q.submit([&](sycl::handler& __cgh) {
-            oneapi::dpl::__ranges::__require_access(__cgh, __input, __offsets, __result);
-            auto __flag_acc = __get_result_accessor(sycl::write_only, __flag, __cgh);
-            const _Size __max_length_size = _Size(__max_length);
-
-            __cgh.depends_on(__flag.__zero_done);
-
-            __cgh.parallel_for<_CappedName...>(
-                __range, [=, *this](sycl::nd_item<1> __item)
-                             [[_ONEDPL_SYCL_REQD_SUB_GROUP_SIZE_IF_SUPPORTED(__get_req_sub_group_size_device())]] {
-                                 __reduce_segment(__item, __segments_per_work_group, __input, __offsets, __result,
-                                                  __input_size, __num_segments, __max_length_size,
-                                                  [&] { __flag_acc.__data()[0] = true; });
-                             });
-        });
-
-        // Wait: the algorithm has no asynchronous interface
-        __event.wait_and_throw();
-
-        return !__flag.__load();
     }
 
   private:
