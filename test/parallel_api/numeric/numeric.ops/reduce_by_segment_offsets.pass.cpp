@@ -312,29 +312,29 @@ test_segments(Init init, BinaryOp op, Generator generator, Out unwritten)
         const std::vector<Offset> offsets = make_offsets<Offset>(segments::mixed, n, gen);
         const SegmentNum num_segments = offsets.size() - 1;
         Sequence<Out> out(num_segments, [unwritten](std::size_t) { return unwritten; });
-        invoke_on_all_policies<CallNumber * 2>()(test_reduce_by_segment_offsets(), in.begin(), in.end(), out.begin(),
-                                                 out.end(), offsets.begin(), num_segments, init, op, unwritten);
+        invoke_on_all_policies<CallNumber>()(test_reduce_by_segment_offsets(), in.begin(), in.end(), out.begin(),
+                                             out.end(), offsets.begin(), num_segments, init, op, unwritten);
 
         // A non-positive number of segments: the output is not written
-        invoke_on_all_policies<CallNumber * 2>()(test_reduce_by_segment_offsets(), in.begin(), in.end(), out.begin(),
-                                                 out.end(), offsets.begin(), SegmentNum(0), init, op, unwritten);
+        invoke_on_all_policies<CallNumber>()(test_reduce_by_segment_offsets(), in.begin(), in.end(), out.begin(),
+                                             out.end(), offsets.begin(), SegmentNum(0), init, op, unwritten);
         if constexpr (std::is_signed_v<SegmentNum>)
         {
-            invoke_on_all_policies<CallNumber * 2>()(test_reduce_by_segment_offsets(), in.begin(), in.end(),
-                                                     out.begin(), out.end(), offsets.begin(), SegmentNum(-1), init,
-                                                     op, unwritten);
+            invoke_on_all_policies<CallNumber>()(test_reduce_by_segment_offsets(), in.begin(), in.end(),
+                                                 out.begin(), out.end(), offsets.begin(), SegmentNum(-1), init,
+                                                 op, unwritten);
         }
     }
 
-    // Read-only input
+    // Read-only input; on a device, the kernels are those of the writable input above
     const std::size_t n = 1000;
     Sequence<T> in(n, generator);
     const std::vector<Offset> offsets = make_offsets<Offset>(segments::mixed, n, gen);
     const SegmentNum num_segments = offsets.size() - 1;
     Sequence<Out> out(num_segments, [unwritten](std::size_t) { return unwritten; });
-    invoke_on_all_policies<CallNumber * 2 + 1>()(test_reduce_by_segment_offsets(), in.cbegin(), in.cend(),
-                                                 out.begin(), out.end(), offsets.begin(), num_segments, init, op,
-                                                 unwritten);
+    invoke_on_all_policies<CallNumber>()(test_reduce_by_segment_offsets(), in.cbegin(), in.cend(),
+                                         out.begin(), out.end(), offsets.begin(), num_segments, init, op,
+                                         unwritten);
 }
 
 // The segment distributions at the edges, with one operation and one type
@@ -819,7 +819,8 @@ test_input_bounds()
         });
         for (segments kind : {segments::mixed, segments::inner, segments::out_of_bounds})
         {
-            const std::vector<std::int64_t> offsets = make_offsets<std::int64_t>(kind, n, gen);
+            // Not const: the iterators of the other tests of the paths, whose kernels it shares
+            std::vector<std::int64_t> offsets = make_offsets<std::int64_t>(kind, n, gen);
             const std::int64_t num_segments = offsets.size() - 1;
             Sequence<std::int64_t> out(std::max<std::size_t>(num_segments, 1), [](std::size_t) { return -1; });
             invoke_on_all_policies<CallNumber>()(test_reduce_by_segment_offsets(), guarded.begin() + guard_length,
@@ -832,13 +833,11 @@ test_input_bounds()
 
 #if TEST_DPCPP_BACKEND_PRESENT
 // USM pointers and sycl::buffer iterators: the tests with host iterators above do not reach them
-template <sycl::usm::alloc alloc_type, typename KernelName>
+template <sycl::usm::alloc alloc_type, std::size_t CallNumber>
 void
 test_usm()
 {
-    using NewKernelName = TestUtils::unique_kernel_name<KernelName, TestUtils::uniq_kernel_index<alloc_type>()>;
-
-    auto policy = TestUtils::get_dpcpp_test_policy();
+    auto policy = TestUtils::get_dpcpp_test_policy<CallNumber>();
     sycl::queue q = policy.queue();
     const std::size_t n = 20000; // some segments are long, beyond the chunk length of the device implementation
     std::mt19937 gen(42);
@@ -856,7 +855,7 @@ test_usm()
         TestUtils::usm_data_transfer<alloc_type, int> in_usm(q, in.begin(), in.end());
         TestUtils::usm_data_transfer<alloc_type, int> offsets_usm(q, offsets.begin(), offsets.end());
         TestUtils::usm_data_transfer<alloc_type, int> out_usm(q, num_segments);
-        auto res = oneapi::dpl::experimental::reduce_by_segment(CLONE_TEST_POLICY_NAME(policy, NewKernelName),
+        auto res = oneapi::dpl::experimental::reduce_by_segment(policy,
                                                                 in_usm.get_data() + guard_length,
                                                                 in_usm.get_data() + guard_length + n, out_usm.get_data(),
                                                                 num_segments, offsets_usm.get_data(), 5, std::plus<int>{});
@@ -869,14 +868,11 @@ test_usm()
 // USM pointers, which the device implementation loads by vectors: segments of lengths 0..7, 31..33, 35..40, 63..65,
 // 127..129 and 250..257 from unaligned positions (the first offset is odd), to reach the head and the tail of the
 // vectors; for elements of 4 and of 8 bytes, whose vectors differ
-template <sycl::usm::alloc alloc_type, typename T, typename KernelName>
+template <sycl::usm::alloc alloc_type, typename T, std::size_t CallNumber>
 void
 test_usm_vector_edges()
 {
-    using NewKernelName =
-        TestUtils::unique_kernel_name<KernelName, TestUtils::uniq_kernel_index<alloc_type>() + 2 * sizeof(T)>;
-
-    auto policy = TestUtils::get_dpcpp_test_policy();
+    auto policy = TestUtils::get_dpcpp_test_policy<CallNumber>();
     sycl::queue q = policy.queue();
     const std::vector<int> lengths{0,  1,  2,  3,  4,   5,   6,   7,   31,  32,  33,  35,  36,  37,  38,  39, 40,
                                    63, 64, 65, 127, 128, 129, 250, 251, 252, 253, 254, 255, 256, 257};
@@ -896,7 +892,7 @@ test_usm_vector_edges()
     TestUtils::usm_data_transfer<alloc_type, T> in_usm(q, in.begin(), in.end());
     TestUtils::usm_data_transfer<alloc_type, int> offsets_usm(q, offsets.begin(), offsets.end());
     TestUtils::usm_data_transfer<alloc_type, T> out_usm(q, num_segments);
-    auto res = oneapi::dpl::experimental::reduce_by_segment(CLONE_TEST_POLICY_NAME(policy, NewKernelName),
+    auto res = oneapi::dpl::experimental::reduce_by_segment(policy,
                                                             in_usm.get_data() + guard_length, in_usm.get_data() + guard_length + n,
                                                             out_usm.get_data(), num_segments, offsets_usm.get_data(), T(5),
                                                             std::plus<T>{});
@@ -907,11 +903,11 @@ test_usm_vector_edges()
                 "wrong result from reduce_by_segment with USM at the vector edges");
 }
 
-template <typename KernelName>
+template <std::size_t CallNumber>
 void
 test_buffer()
 {
-    auto policy = TestUtils::get_dpcpp_test_policy();
+    auto policy = TestUtils::get_dpcpp_test_policy<CallNumber>();
     const std::size_t n = 20000; // some segments are long, beyond the chunk length of the device implementation
     std::mt19937 gen(42);
     // The input is guarded by poison on both sides, as in test_input_bounds
@@ -928,7 +924,7 @@ test_buffer()
             sycl::buffer<int> in_buf(in.data(), in.size());
             sycl::buffer<int> offsets_buf(offsets.data(), offsets.size());
             sycl::buffer<int> out_buf(result.data(), result.size());
-            auto res = oneapi::dpl::experimental::reduce_by_segment(CLONE_TEST_POLICY_NAME(policy, KernelName),
+            auto res = oneapi::dpl::experimental::reduce_by_segment(policy,
                                                                     oneapi::dpl::begin(in_buf) + guard_length,
                                                                     oneapi::dpl::begin(in_buf) + guard_length + n,
                                                                     oneapi::dpl::begin(out_buf), num_segments,
@@ -945,14 +941,14 @@ test_buffer()
 // two elements are reduced first: a 64-bit sum of 32-bit values near the maximum does not wrap, and a double sum of
 // float values does not round. Other implementations may reduce two elements in the input type, as std::reduce may.
 // Covers a long segment in the work-group per segment path (n = 10000) and pieces in the flat path (n = 2^20), through
-// USM pointers (vector loads) and a sycl::buffer (element loads)
-template <typename KernelName, typename T, typename Acc>
+// USM pointers (vector loads) and a sycl::buffer (element loads), which take the call numbers CallNumber and
+// CallNumber + 1
+template <std::size_t CallNumber, typename T, typename Acc>
 void
 test_accumulator_type_first(Acc init, T big, T small)
 {
-    using BufferKernelName = TestUtils::unique_kernel_name<KernelName, 1>;
-
-    auto policy = TestUtils::get_dpcpp_test_policy();
+    auto policy = TestUtils::get_dpcpp_test_policy<CallNumber>();
+    auto buffer_policy = TestUtils::get_dpcpp_test_policy<CallNumber + 1>();
     sycl::queue q = policy.queue();
     const sycl::device device = q.get_device();
     if (!device.is_gpu() || !TestUtils::has_type_support<Acc>(device) ||
@@ -976,7 +972,7 @@ test_accumulator_type_first(Acc init, T big, T small)
             TestUtils::usm_data_transfer<sycl::usm::alloc::device, T> in_usm(q, in.begin(), in.end());
             TestUtils::usm_data_transfer<sycl::usm::alloc::device, int> offsets_usm(q, offsets.begin(), offsets.end());
             TestUtils::usm_data_transfer<sycl::usm::alloc::device, Acc> out_usm(q, num_segments);
-            oneapi::dpl::experimental::reduce_by_segment(CLONE_TEST_POLICY_NAME(policy, KernelName), in_usm.get_data(),
+            oneapi::dpl::experimental::reduce_by_segment(policy, in_usm.get_data(),
                                                          in_usm.get_data() + n, out_usm.get_data(), num_segments,
                                                          offsets_usm.get_data(), init, std::plus<>{});
             out_usm.retrieve_data(result.begin());
@@ -989,7 +985,7 @@ test_accumulator_type_first(Acc init, T big, T small)
                 sycl::buffer<int> offsets_buf(offsets.data(), offsets.size());
                 sycl::buffer<Acc> out_buf(result.data(), result.size());
                 oneapi::dpl::experimental::reduce_by_segment(
-                    CLONE_TEST_POLICY_NAME(policy, BufferKernelName),
+                    buffer_policy,
                     oneapi::dpl::begin(in_buf), oneapi::dpl::end(in_buf), oneapi::dpl::begin(out_buf), num_segments,
                     oneapi::dpl::begin(offsets_buf), init, std::plus<>{});
             }
@@ -999,17 +995,10 @@ test_accumulator_type_first(Acc init, T big, T small)
     }
 }
 
-class KernelNameUSM;
-class KernelNameBuffer;
-class KernelNameCounting;
-class KernelNameNarrowCounting;
-class KernelNameUSMVectorEdges;
-class KernelNameSmallTypes;
-class KernelNameAccumulator64;
-class KernelNameAccumulatorDouble;
 #endif // TEST_DPCPP_BACKEND_PRESENT
 
 // Counting iterators help cover input with specific difference types.
+template <std::size_t CallNumber>
 void
 test_counting_input()
 {
@@ -1028,14 +1017,15 @@ test_counting_input()
                                      std::plus<std::int64_t>{}, std::int64_t{-1});
 #if TEST_DPCPP_BACKEND_PRESENT && !ONEDPL_FPGA_DEVICE
     std::fill(out.begin(), out.end(), -1);
-    auto policy = TestUtils::get_dpcpp_test_policy();
-    test_reduce_by_segment_offsets()(CLONE_TEST_POLICY_NAME(policy, KernelNameCounting),
+    auto policy = TestUtils::get_dpcpp_test_policy<CallNumber>();
+    test_reduce_by_segment_offsets()(policy,
                                      first, first + offsets.back(), out.begin(), out.end(), offsets.begin(),
                                      num_segments, std::int64_t{5}, std::plus<std::int64_t>{}, std::int64_t{-1});
 #endif // TEST_DPCPP_BACKEND_PRESENT && !ONEDPL_FPGA_DEVICE
 }
 
 // More segments than a 16-bit difference type can count
+template <std::size_t CallNumber>
 void
 test_narrow_counting_input()
 {
@@ -1049,8 +1039,8 @@ test_narrow_counting_input()
                                      std::int64_t{-1});
 #if TEST_DPCPP_BACKEND_PRESENT && !ONEDPL_FPGA_DEVICE
     std::fill(out.begin(), out.end(), -1);
-    auto policy = TestUtils::get_dpcpp_test_policy();
-    test_reduce_by_segment_offsets()(CLONE_TEST_POLICY_NAME(policy, KernelNameNarrowCounting), first, first + n,
+    auto policy = TestUtils::get_dpcpp_test_policy<CallNumber>();
+    test_reduce_by_segment_offsets()(policy, first, first + n,
                                      out.begin(), out.end(), offsets.begin(), num_segments, std::int64_t{5},
                                      std::plus<std::int64_t>{}, std::int64_t{-1});
 #endif // TEST_DPCPP_BACKEND_PRESENT && !ONEDPL_FPGA_DEVICE
@@ -1058,6 +1048,7 @@ test_narrow_counting_input()
 
 // 8-bit values, accumulator and results, and enough segments for the kernels of __parallel_for which would vectorize
 // over 8-bit values: the bricks of a device reduce whole segments or chunks and must not be vectorized
+template <std::size_t CallNumber>
 void
 test_small_types()
 {
@@ -1080,8 +1071,8 @@ test_small_types()
                                      offsets.begin(), m, std::uint8_t{5}, std::bit_xor<std::uint8_t>{},
                                      std::uint8_t{0xFF});
 #if TEST_DPCPP_BACKEND_PRESENT && !ONEDPL_FPGA_DEVICE
-    auto policy = TestUtils::get_dpcpp_test_policy();
-    test_reduce_by_segment_offsets()(CLONE_TEST_POLICY_NAME(policy, KernelNameSmallTypes), in.begin(), in.end(),
+    auto policy = TestUtils::get_dpcpp_test_policy<CallNumber>();
+    test_reduce_by_segment_offsets()(policy, in.begin(), in.end(),
                                      out.begin(), out.end(), offsets.begin(), m, std::uint8_t{5},
                                      std::bit_xor<std::uint8_t>{}, std::uint8_t{0xFF});
 #endif // TEST_DPCPP_BACKEND_PRESENT && !ONEDPL_FPGA_DEVICE
@@ -1163,30 +1154,32 @@ main()
         std::uint16_t{65535});
 
     test_unordered<39>();
-    test_boundaries<42>();
-    test_input_bounds<43>();
     test_edge_segment_distributions<44>();
     test_fixed_length_segments<45>();
-    test_counting_input();
-    test_narrow_counting_input();
-    test_pieces<47>();
-    test_empty_runs<48>();
-    test_sub_group_per_segment<49>();
-    test_few_long_segments<50>();
-    test_guarded_per_segment<51>();
-    test_guarded_input_bound<52>();
-    test_small_types();
+    test_counting_input<100>();
+    test_narrow_counting_input<101>();
+    test_small_types<102>();
+
+    // The tests of the paths call the algorithm with the same types: one call number lets them share its kernels
+    test_boundaries<42>();
+    test_input_bounds<42>();
+    test_pieces<42>();
+    test_empty_runs<42>();
+    test_sub_group_per_segment<42>();
+    test_few_long_segments<42>();
+    test_guarded_per_segment<42>();
+    test_guarded_input_bound<42>();
 
 #if TEST_DPCPP_BACKEND_PRESENT
-    test_usm<sycl::usm::alloc::shared, KernelNameUSM>();
-    test_usm<sycl::usm::alloc::device, KernelNameUSM>();
-    test_usm_vector_edges<sycl::usm::alloc::device, int, KernelNameUSMVectorEdges>();
-    test_usm_vector_edges<sycl::usm::alloc::device, std::int64_t, KernelNameUSMVectorEdges>();
-    test_buffer<KernelNameBuffer>();
+    // Shared and device USM give the same pointer types: one call number lets them share the kernels
+    test_usm<sycl::usm::alloc::shared, 103>();
+    test_usm<sycl::usm::alloc::device, 103>();
+    test_usm_vector_edges<sycl::usm::alloc::device, int, 104>();
+    test_usm_vector_edges<sycl::usm::alloc::device, std::int64_t, 105>();
+    test_buffer<106>();
     // The sum of two values exceeds 32 bits; 2^24 + 1 is not exact in float
-    test_accumulator_type_first<KernelNameAccumulator64>(std::uint64_t{1}, std::uint32_t{4'000'000'000u},
-                                                         std::uint32_t{3'000'000'000u});
-    test_accumulator_type_first<KernelNameAccumulatorDouble>(0.5, 16777216.f, 1.f);
+    test_accumulator_type_first<107>(std::uint64_t{1}, std::uint32_t{4'000'000'000u}, std::uint32_t{3'000'000'000u});
+    test_accumulator_type_first<109>(0.5, 16777216.f, 1.f);
 #endif
 
     return done();
