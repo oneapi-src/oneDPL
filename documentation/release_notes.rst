@@ -21,8 +21,8 @@ New Features
   contiguous segments in a single call.
 - Added ``oneapi::dpl::experimental::reduce_by_segment`` overloads with segment boundaries defined
   by an array of indices.
-- Added support for Intel® GPU D270 to the experimental ``kt::gpu::radix_sort`` and
-  ``kt::gpu::radix_sort_by_key`` algorithms.
+- Updated ``kt::gpu::radix_sort`` and ``kt::gpu::radix_sort_by_key`` to support configurations
+  that use more than 128 KiB of SLM on Intel® GPU D270.
 - Improved performance of ``remove``, ``remove_if``, and ``unique`` algorithms when used with device policies.
 - Improved performance of ``shift_left`` and ``shift_right`` algorithms with small shift values
   when used with device policies.
@@ -59,7 +59,8 @@ Known Issues and Limitations
 ----------------------------
 New in This Release
 ^^^^^^^^^^^^^^^^^^^
-- ``oneapi::dpl::experimental::reduce_by_segment`` executes serially with all standard-aligned execution policies.
+- ``oneapi::dpl::experimental::reduce_by_segment`` executes serially with all
+  standard-aligned (host) execution policies.
 
 Existing Issues
 ^^^^^^^^^^^^^^^
