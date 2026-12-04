@@ -35,7 +35,7 @@ New Features
   when using the oneTBB backend with ``par`` and ``par_unseq`` execution policies.
   The improvement is more pronounced on CPUs with a higher core count.
 - Improved performance of ``find_first_of`` with ``unseq`` and ``par_unseq`` policies
-  when the second input sequence has hundreds of thousands of elements or more.
+  when the second input sequence is large.
 
 Fixed Issues
 ------------
