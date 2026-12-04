@@ -899,11 +899,11 @@ main()
         [](std::size_t i) { return int(i % 101) - 50; }, -1);
 
     // Sum into an accumulator which cannot be made from an input element
-    test_segments<9, int, std::int64_t, std::int64_t, int>(
+    test_segments<4, int, std::int64_t, std::int64_t, int>(
         sum_acc(5, nullptr), sum_acc_plus{}, [](std::size_t i) { return int(i % 101) - 50; }, std::int64_t{-1});
 
     // Results of 1 byte, which the writes of the initial value for an empty input take in vectors
-    test_segments<13, std::uint8_t, std::uint8_t, int, int>(
+    test_segments<5, std::uint8_t, std::uint8_t, int, int>(
         std::uint8_t{3}, std::plus<std::uint8_t>{}, [](std::size_t i) { return std::uint8_t(i % 7); },
         std::uint8_t{255});
 
@@ -912,31 +912,31 @@ main()
     // debug information of every kernel, the binary of the whole test would exceed 2 GB
 
     // Minimum; the initial value is the identity for the input (not the infinity, which EXPECT_EQ_N cannot compare)
-    test_segments<4, float, float, std::uint64_t, int>(
+    test_segments<6, float, float, std::uint64_t, int>(
         std::numeric_limits<float>::max(), oneapi::dpl::minimum<float>{},
         [](std::size_t i) { return float((i * 7919) % 1000) - 500.f; }, -1.f);
 
     // Maximum with a lambda, as in the example of the RFC
-    test_segments<5, int, int, std::int64_t, std::uint32_t>(
+    test_segments<7, int, int, std::int64_t, std::uint32_t>(
         std::numeric_limits<int>::lowest(), [](int a, int b) { return std::max(a, b); },
         [](std::size_t i) { return int((i * 7919) % 1000) - 500; }, 0);
 
     // Product, wrapping around in 32 bits
-    test_segments<6, std::uint32_t, std::uint32_t, int, std::int64_t>(
+    test_segments<8, std::uint32_t, std::uint32_t, int, std::int64_t>(
         std::uint32_t{1}, std::multiplies<>{}, [](std::size_t i) { return std::uint32_t(i % 13 + 1); },
         std::uint32_t{0});
 
     // Logical and with the bool accumulator
-    test_segments<7, int, int, int, int>(
+    test_segments<9, int, int, int, int>(
         true, std::logical_and<>{}, [](std::size_t i) { return int(i % 97 != 0); }, -1);
 
     // Bitwise exclusive or
-    test_segments<8, std::uint64_t, std::uint64_t, std::uint32_t, std::size_t>(
+    test_segments<10, std::uint64_t, std::uint64_t, std::uint32_t, std::size_t>(
         std::uint64_t{0}, std::bit_xor<std::uint64_t>{},
         [](std::size_t i) { return std::uint64_t(i) * 0x9E3779B97F4A7C15ull; }, std::uint64_t{1});
 
     // Set union into an accumulator which can be made from an input element, but with another meaning
-    test_segments<10, int, std::uint64_t, std::uint32_t, std::int64_t>(
+    test_segments<11, int, std::uint64_t, std::uint32_t, std::int64_t>(
         bit_set(1), bit_set_union{}, [](std::size_t i) { return int(32 + (i * 7) % 32); }, std::uint64_t{0});
 
     // An accumulator which cannot keep the fraction of the initial value: an empty segment gets the initial value
@@ -945,37 +945,37 @@ main()
         2.5f, int_sum_plus{}, [](std::size_t i) { return int(i % 101) - 50; }, -1.f);
 
     // Results of 2 bytes, as above
-    test_segments<14, std::uint16_t, std::uint16_t, std::int64_t, int>(
+    test_segments<13, std::uint16_t, std::uint16_t, std::int64_t, int>(
         std::uint16_t{3}, std::plus<std::uint16_t>{}, [](std::size_t i) { return std::uint16_t(i % 1000); },
         std::uint16_t{65535});
 #endif // !PSTL_USE_DEBUG
 
-    test_unordered<39>();
-    test_edge_segment_distributions<44>();
-    test_fixed_length_segments<45>();
-    test_counting_input<100>();
-    test_narrow_counting_input<101>();
-    test_small_types<102>();
+    test_unordered<14>();
+    test_edge_segment_distributions<15>();
+    test_fixed_length_segments<16>();
+    test_counting_input<17>();
+    test_narrow_counting_input<18>();
+    test_small_types<19>();
 
     // The tests of the paths call the algorithm with the same types: one call number lets them share its kernels
-    test_boundaries<42>();
-    test_input_bounds<42>();
-    test_pieces<42>();
-    test_empty_runs<42>();
-    test_sub_group_per_segment<42>();
-    test_few_long_segments<42>();
-    test_guarded_per_segment<42>();
-    test_guarded_input_bound<42>();
+    test_boundaries<20>();
+    test_input_bounds<20>();
+    test_pieces<20>();
+    test_empty_runs<20>();
+    test_sub_group_per_segment<20>();
+    test_few_long_segments<20>();
+    test_guarded_per_segment<20>();
+    test_guarded_input_bound<20>();
 
 #if TEST_DPCPP_BACKEND_PRESENT
     // Shared and device USM give the same pointer types: one call number lets them share the kernels
-    test_usm<sycl::usm::alloc::shared, 103>();
-    test_usm<sycl::usm::alloc::device, 103>();
-    test_usm_vector_edges<sycl::usm::alloc::device, int, 104>();
-    test_buffer<106>();
+    test_usm<sycl::usm::alloc::shared, 21>();
+    test_usm<sycl::usm::alloc::device, 21>();
+    test_usm_vector_edges<sycl::usm::alloc::device, int, 22>();
+    test_buffer<23>();
 #if !PSTL_USE_DEBUG
     // Not in debug builds (see above)
-    test_usm_vector_edges<sycl::usm::alloc::device, std::int64_t, 105>();
+    test_usm_vector_edges<sycl::usm::alloc::device, std::int64_t, 24>();
 #endif // !PSTL_USE_DEBUG
 #endif
 
