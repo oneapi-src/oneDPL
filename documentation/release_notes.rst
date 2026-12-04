@@ -42,9 +42,9 @@ Fixed Issues
 - Fixed incorrect results in the ``histogram`` algorithm with evenly divided bins when the bin bound type
   differs from the input element type, when intermediate bin computations overflow for large bound ranges,
   or when floating-point precision issues map an input element just below the upper bound past the last bin.
-- Fixed ``adjacent_difference`` converting the result of the default ``operator-`` to the input value type
-  before writing it to the output sequence.
-- Fixed ``search_n`` converting the searched value to the input value type before comparison.
+- Fixed ``adjacent_difference``, avoiding conversion of the result to the input value type before writing
+  it to the output sequence when using the default ``operator-``.
+- Fixed ``search_n``, avoiding conversion of the searched value to the input value type before comparison.
 - Fixed incorrect results of ``find_first_of`` algorithm, including its range-based variant,
   with ``unseq`` and ``par_unseq`` policies: the returned match might be not the leftmost one.
 - Removed requirements on the value type not mandated by the C++ standard from ``min_element``,
