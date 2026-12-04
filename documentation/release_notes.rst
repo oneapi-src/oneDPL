@@ -20,7 +20,7 @@ New Features
   ``oneapi::dpl::experimental::kt::gpu`` namespace, which independently sort each of a batch of equally sized,
   contiguous segments in a single call.
 - Added ``oneapi::dpl::experimental::reduce_by_segment`` overloads with segment boundaries defined
-  by an array of indices.
+  by a sequence of indices.
 - Updated ``kt::gpu::radix_sort`` and ``kt::gpu::radix_sort_by_key`` to support configurations
   that use more than 128 KiB of SLM on Intel® GPU D270.
 - Improved performance of ``remove``, ``remove_if``, and ``unique`` algorithms when used with device policies.
@@ -35,7 +35,7 @@ New Features
   when using the oneTBB backend with ``par`` and ``par_unseq`` execution policies.
   The improvement is more pronounced on CPUs with a higher core count.
 - Improved performance of ``find_first_of`` with ``unseq`` and ``par_unseq`` policies
-  when the second input sequence has ~1M elements or more.
+  when the second input sequence has hundreds of thousands of elements or more.
 
 Fixed Issues
 ------------
@@ -53,7 +53,7 @@ Fixed Issues
 - Fixed a compilation error in algorithms with device policies when the element type of an input sequence
   has an overloaded or deleted unary ``operator&``.
 - Fixed a synchronization issue that could cause incorrect results in ``histogram`` and
-  algorithms such as ``find``, ``any_of``, ``equal``, ``is_sorted`` and ``includes`` with device policies.
+  algorithms such as ``find``, ``any_of``, ``equal``, ``is_sorted``, and ``includes`` with device policies.
 
 Known Issues and Limitations
 ----------------------------
