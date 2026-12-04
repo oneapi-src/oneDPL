@@ -94,11 +94,10 @@ struct __copy_scratch_to_result_submitter<__internal::__optional_kernel_name<_Na
 {
     template <typename _ValueType>
     sycl::event
-    operator()(sycl::queue& __q, const sycl::event& __e, __combined_storage<_ValueType>& __storage) const
+    operator()(sycl::queue& __q, const sycl::event& __event, __combined_storage<_ValueType>& __storage) const
     {
         return __q.submit([&](sycl::handler& __cgh) {
-
-            __cgh.depends_on(__e);
+            __cgh.depends_on(__event);
 
             auto __scratch_acc = __get_accessor(sycl::read_only, __storage, __cgh);
             auto __result_acc = __get_result_accessor(sycl::write_only, __storage, __cgh, __dpl_sycl::__no_init{});
@@ -180,21 +179,23 @@ struct __single_value_storage : public __combined_storage<_ValueType>
             return __view{this->__usm_buf.get(), {}};
     }
 
-    // Waits for the kernel that raised the value (the event __e), copies an atomic value into a result in host USM,
+    // Waits for the kernel that raised the value (the event __event), copies an atomic value into a result in host USM,
     // and loads it
     template <typename _ExecutionPolicy>
     _ValueType
-    __load_result(_ExecutionPolicy&&, sycl::queue& __q, sycl::event __e)
+    __load_result(_ExecutionPolicy&&, sycl::queue& __q, sycl::event __event)
     {
         if (_ByAtomics && this->__kind == sycl::usm::alloc::host)
         {
             using _CopyScratchToResultKernel = __internal::__kernel_name_provider<
                 __copy_scratch_to_result_kernel<oneapi::dpl::__internal::__policy_kernel_name<_ExecutionPolicy>>>;
 
-            __copy_scratch_to_result_submitter<_CopyScratchToResultKernel>{}(__q, __e, *this).wait_and_throw();
+            __copy_scratch_to_result_submitter<_CopyScratchToResultKernel>{}(__q, __event, *this).wait_and_throw();
         }
         else
-            __e.wait_and_throw();
+        {
+            __event.wait_and_throw();
+        }
 
         return __load();
     }
