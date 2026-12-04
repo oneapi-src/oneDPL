@@ -82,36 +82,9 @@ struct __segmented_reduce_short_brick
     }
 };
 
-template <typename... _Name>
-class __copy_scratch_to_result_kernel;
-
-// Copies the value of a __combined_storage from its scratch into its result, by one work-item after an event
-template <typename _KernelName>
-struct __copy_scratch_to_result_submitter;
-
-template <typename... _Name>
-struct __copy_scratch_to_result_submitter<__internal::__optional_kernel_name<_Name...>>
-{
-    template <typename _ValueType>
-    sycl::event
-    operator()(sycl::queue& __q, const sycl::event& __event, __combined_storage<_ValueType>& __storage) const
-    {
-        return __q.submit([&](sycl::handler& __cgh) {
-            __cgh.depends_on(__event);
-
-            auto __scratch_acc = __get_accessor(sycl::read_only, __storage, __cgh);
-            auto __result_acc = __get_result_accessor(sycl::write_only, __storage, __cgh, __dpl_sycl::__no_init{});
-
-            __cgh.single_task<_Name...>([=]() { __result_acc.__data()[0] = __scratch_acc.__data()[0]; });
-        });
-    }
-};
-
 // A zero-initialized value that kernels raise, with atomics or, for a flag, with plain stores of one value.
 // _ByAtomics selects where the kernels write it:
-// - true: the scratch, in device memory, as atomics on host USM may be unsupported. A result in host USM gets the
-//   value by a device copy, as host loads of device memory are slow on some GPUs; otherwise the host loads the
-//   scratch.
+// - true: the scratch, in device memory, as atomics on host USM may be unsupported; the host copies it out.
 // - false: the result itself. In host USM the host zeroes and loads it with no device command; otherwise the
 //   device zeroes it, or the host does through a SYCL buffer.
 // Without USM, a SYCL buffer holds both the scratch and the result.
@@ -179,35 +152,14 @@ struct __single_value_storage : public __combined_storage<_ValueType>
             return __view{this->__usm_buf.get(), {}};
     }
 
-    // Waits for the kernel that raised the value (the event __event), copies an atomic value into a result in host USM,
-    // and loads it
-    template <typename _ExecutionPolicy>
-    _ValueType
-    __load_result(_ExecutionPolicy&&, sycl::queue& __q, sycl::event __event)
-    {
-        if (_ByAtomics && this->__kind == sycl::usm::alloc::host)
-        {
-            using _CopyScratchToResultKernel = __internal::__kernel_name_provider<
-                __copy_scratch_to_result_kernel<oneapi::dpl::__internal::__policy_kernel_name<_ExecutionPolicy>>>;
-
-            __copy_scratch_to_result_submitter<_CopyScratchToResultKernel>{}(__q, __event, *this).wait_and_throw();
-        }
-        else
-        {
-            __event.wait_and_throw();
-        }
-
-        return __load();
-    }
-
-    // Loads the value once the kernels that raise it have completed; an atomic value only through __load_result
+    // Loads the value once the kernels that raise it have completed
     _ValueType
     __load()
     {
         _ValueType __value = {};
 
-        // By atomics, the value is in the scratch unless it has been copied into a result in host USM
-        if (_ByAtomics && this->__kind != sycl::usm::alloc::host)
+        // By atomics, the value is in the scratch
+        if (_ByAtomics)
             this->__copy_n(&__value, nullptr, 1, /*offset*/ 0);
         else
             this->__copy_result(&__value, 1);
@@ -1884,7 +1836,8 @@ struct __parallel_reduce_by_segment_offsets
                            __num_segments, __offsets, __result, __input, __max_length_storage.__all_view())
                 .event();
 
-        return __max_length_storage.__load_result(__exec, __q, __short_done);
+        __short_done.wait_and_throw();
+        return __max_length_storage.__load();
     }
 
     // Reduces segments longer than __min_length in chunks; __max_long_segments bounds their number
