@@ -19,6 +19,10 @@ New Features
 - Added experimental ``batched_stable_sort`` and ``batched_stable_sort_by_key`` algorithms in the
   ``oneapi::dpl::experimental::kt::gpu`` namespace, which independently sort each of a batch of equally sized,
   contiguous segments in a single call.
+- Added ``oneapi::dpl::experimental::reduce_by_segment`` overloads with segment boundaries defined
+  by an array of indices.
+- Added support for Intel® GPU D270 to the experimental ``kt::gpu::radix_sort`` and
+  ``kt::gpu::radix_sort_by_key`` algorithms.
 - Improved performance of ``remove``, ``remove_if``, and ``unique`` algorithms when used with device policies.
 - Improved performance of ``shift_left`` and ``shift_right`` algorithms with small shift values
   when used with device policies.
@@ -30,10 +34,6 @@ New Features
   ``stable_sort_by_key``, ``partial_sort``, and ``partial_sort_copy`` algorithms
   when using the oneTBB backend with ``par`` and ``par_unseq`` execution policies.
   The improvement is more pronounced on CPUs with a higher core count.
-- Added support for Intel® GPU D270 to the experimental ``kt::gpu::radix_sort`` and
-  ``kt::gpu::radix_sort_by_key`` algorithms.
-- Added ``oneapi::dpl::experimental::reduce_by_segment`` overloads with segment boundaries defined
-  by an array of indices.
 - Improved performance of ``find_first_of`` with ``unseq`` and ``par_unseq`` policies
   when the second input sequence has ~1M elements or more.
 
