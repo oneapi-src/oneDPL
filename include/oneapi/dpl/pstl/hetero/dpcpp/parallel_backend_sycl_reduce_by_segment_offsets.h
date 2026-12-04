@@ -168,10 +168,6 @@ struct __single_value_storage : public __combined_storage<_ValueType>
     }
 };
 
-// The longest segment length of the generic path, raised by atomics
-template <typename _ValueType>
-using __atomic_result_storage = __single_value_storage<_ValueType, true>;
-
 template <typename _Name>
 class __segmented_reduce_fill_wrapper;
 
@@ -219,6 +215,7 @@ struct __segmented_reduce_chunk_count
     operator()(const _Bounds& __bounds) const
     {
         using oneapi::dpl::__internal::__clamp_to_size_and_cast;
+
         const _Size __begin = __clamp_to_size_and_cast<_Size>(std::get<0>(__bounds), __input_size);
         const _Size __end = __clamp_to_size_and_cast<_Size>(std::get<1>(__bounds), __input_size);
 
@@ -472,6 +469,15 @@ __reduce_pair(_T1 __a, _T2 __b, _BinaryOperation __binary_op)
     return _Acc(std::invoke(__binary_op, _Acc(__a), _Acc(__b)));
 }
 
+// Op on four values as two accumulator pairs; by value so all four load before the op waits on any
+template <typename _Acc, typename _T, typename _BinaryOperation>
+_Acc
+__reduce_four(_T __a, _T __b, _T __c, _T __d, _BinaryOperation __binary_op)
+{
+    return __reduce_pair<_Acc>(__reduce_pair<_Acc>(__a, __b, __binary_op), __reduce_pair<_Acc>(__c, __d, __binary_op),
+                               __binary_op);
+}
+
 // Combines the first __active lanes of a sub-group of __sub_group_size onto lane 0: by a sub-group reduce when the
 // identity is known, else by shifts, which are compile-time ones where the size is a constant, as run-time ones reach
 // other lanes' registers indirectly. The result is valid on lane 0 only; every lane passes a constructed value
@@ -503,15 +509,6 @@ __reduce_active_lanes(const _SubGroup __sg, const std::uint32_t __sub_group_size
 
         return __acc;
     }
-}
-
-// Op on four values as two accumulator pairs; by value so all four load before the op waits on any
-template <typename _Acc, typename _T, typename _BinaryOperation>
-_Acc
-__reduce_four(_T __a, _T __b, _T __c, _T __d, _BinaryOperation __binary_op)
-{
-    return __reduce_pair<_Acc>(__reduce_pair<_Acc>(__a, __b, __binary_op), __reduce_pair<_Acc>(__c, __d, __binary_op),
-                               __binary_op);
 }
 
 // Folds __load(__index) for __index below __end by __stride: by eight, four, two and one, the loads of a step at once
@@ -762,6 +759,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
         if constexpr (__has_pointer_begin_v<_Input> && __vector_loads())
         {
             using _T = std::remove_cv_t<std::remove_pointer_t<decltype(__input.begin())>>;
+
             if constexpr (std::is_arithmetic_v<_T> && !std::is_same_v<_T, bool> &&
                           (sizeof(_T) == 1 || sizeof(_T) == 2 || sizeof(_T) == 4 || sizeof(_T) == 8))
             {
@@ -770,6 +768,7 @@ struct __segmented_reduce_flat_submitter<_Acc, __internal::__optional_kernel_nam
                 // Four elements per vector, two for 8-byte types: at most 16 bytes
                 constexpr std::uint32_t __vector_width = std::min<std::uint32_t>(4, 16 / sizeof(_T));
                 using _V = sycl::vec<_T, __vector_width>;
+
                 constexpr std::uint32_t __vector_bytes = sizeof(_V);
                 const std::uint32_t __misalignment =
                     std::uint32_t(reinterpret_cast<std::uintptr_t>(__piece_data + __first) % __vector_bytes);
@@ -1625,6 +1624,7 @@ __parallel_reduce_by_segment_offsets_fill(_BackendTag, _ExecutionPolicy&& __exec
                                           _Size __num_segments, const _Acc& __init)
 {
     using _Fill = oneapi::dpl::__internal::__brick_fill<oneapi::dpl::__internal::__hetero_tag<_BackendTag>, _Acc>;
+
     // Separate kernel name, as the same call also instantiates the reduction kernel
     __parallel_for(_BackendTag{},
                    make_wrapped_policy<__segmented_reduce_fill_wrapper>(std::forward<_ExecutionPolicy>(__exec)),
@@ -1776,6 +1776,7 @@ struct __parallel_reduce_by_segment_offsets
                 __internal::__kernel_name_provider<__segmented_reduce_sub_group_kernel<_CustomName, _Index>>;
             using _SubGroupCappedKernel =
                 __internal::__kernel_name_provider<__segmented_reduce_sub_group_capped_kernel<_CustomName, _Index>>;
+
             if (__segmented_reduce_sub_group_submitter<_Acc, _SubGroupKernel, _SubGroupCappedKernel, _BinaryOperation,
                                                        _SubGroupTuning>{__init, __binary_op}(
                     __q, __sub_group_sizes, __input, __offsets, __result, __input_size, __num_segments))
@@ -1787,6 +1788,7 @@ struct __parallel_reduce_by_segment_offsets
                 __internal::__kernel_name_provider<__segmented_reduce_work_group_kernel<_CustomName, _Index>>;
             using _WorkGroupCappedKernel =
                 __internal::__kernel_name_provider<__segmented_reduce_work_group_capped_kernel<_CustomName, _Index>>;
+
             if (__segmented_reduce_work_group_submitter<_Acc, _WorkGroupKernel, _WorkGroupCappedKernel,
                                                         _BinaryOperation, _WorkGroupTuning>{__init, __binary_op}(
                     __q, __sub_group_sizes, __input, __offsets, __result, __input_size, __num_segments))
@@ -1798,6 +1800,7 @@ struct __parallel_reduce_by_segment_offsets
             __internal::__kernel_name_provider<__segmented_reduce_flat_in_work_group_kernel<_CustomName, _Index>>;
         using _FlatTailKernel =
             __internal::__kernel_name_provider<__segmented_reduce_flat_tail_kernel<_CustomName, _Index>>;
+
         __segmented_reduce_flat_submitter<_Acc, _FlatKernel, _FlatInWorkGroupKernel, _FlatTailKernel, _BinaryOperation,
                                           _FlatTuning>{__init, __binary_op}(__q, __sub_group_sizes, __input, __offsets,
                                                                             __result, __input_size, __num_segments);
@@ -1812,16 +1815,16 @@ struct __parallel_reduce_by_segment_offsets
                             const _Size __num_segments, const _Size __short_segment_max, const _Acc& __init,
                             _BinaryOperation __binary_op)
     {
-        // 32 bits, as every device has such atomics; the brick caps a longer length, which the chunk size ignores
-        __atomic_result_storage<std::uint32_t> __max_length_storage(__q);
-        sycl::event __short_done =
-            __parallel_for(_BackendTag{}, __exec, __max_length_storage.__zero_done,
-                           __segmented_reduce_short_brick<_Acc, _Size, _BinaryOperation>{
-                               __input_size, __short_segment_max, __init, __binary_op},
-                           __num_segments, __offsets, __result, __input, __max_length_storage.__all_view())
-                .event();
+        // The longest segment length, raised by atomics: 32 bits, as every device has such atomics;
+        // the brick caps a longer length, which the chunk size ignores
+        __single_value_storage<std::uint32_t, /*_ByAtomics*/ true> __max_length_storage(__q);
+        __parallel_for(_BackendTag{}, __exec, __max_length_storage.__zero_done,
+                       __segmented_reduce_short_brick<_Acc, _Size, _BinaryOperation>{__input_size, __short_segment_max,
+                                                                                     __init, __binary_op},
+                       __num_segments, __offsets, __result, __input, __max_length_storage.__all_view())
+            .event()
+            .wait_and_throw();
 
-        __short_done.wait_and_throw();
         return __max_length_storage.__load();
     }
 
