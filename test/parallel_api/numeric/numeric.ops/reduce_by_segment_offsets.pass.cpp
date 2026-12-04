@@ -1108,6 +1108,19 @@ main()
         NoDefaultCtorWrapper<int>(5), std::plus<NoDefaultCtorWrapper<int>>{},
         [](std::size_t i) { return int(i % 101) - 50; }, -1);
 
+    // Sum into an accumulator which cannot be made from an input element
+    test_segments<9, int, std::int64_t, std::int64_t, int>(
+        sum_acc(5, nullptr), sum_acc_plus{}, [](std::size_t i) { return int(i % 101) - 50; }, std::int64_t{-1});
+
+    // Results of 1 byte, which the writes of the initial value for an empty input take in vectors
+    test_segments<13, std::uint8_t, std::uint8_t, int, int>(
+        std::uint8_t{3}, std::plus<std::uint8_t>{}, [](std::size_t i) { return std::uint8_t(i % 7); },
+        std::uint8_t{255});
+
+#if !PSTL_USE_DEBUG
+    // Debug builds skip the other operations and types, and further below the vector edges of 64-bit values and the
+    // double accumulator: with the debug information of every kernel, the binary of the whole test would exceed 2 GB
+
     // Minimum; the initial value is the identity for the input (not the infinity, which EXPECT_EQ_N cannot compare)
     test_segments<4, float, float, std::uint64_t, int>(
         std::numeric_limits<float>::max(), oneapi::dpl::minimum<float>{},
@@ -1132,10 +1145,6 @@ main()
         std::uint64_t{0}, std::bit_xor<std::uint64_t>{},
         [](std::size_t i) { return std::uint64_t(i) * 0x9E3779B97F4A7C15ull; }, std::uint64_t{1});
 
-    // Sum into an accumulator which cannot be made from an input element
-    test_segments<9, int, std::int64_t, std::int64_t, int>(
-        sum_acc(5, nullptr), sum_acc_plus{}, [](std::size_t i) { return int(i % 101) - 50; }, std::int64_t{-1});
-
     // Set union into an accumulator which can be made from an input element, but with another meaning
     test_segments<10, int, std::uint64_t, std::uint32_t, std::int64_t>(
         bit_set(1), bit_set_union{}, [](std::size_t i) { return int(32 + (i * 7) % 32); }, std::uint64_t{0});
@@ -1145,13 +1154,11 @@ main()
     test_segments<12, int, float, std::int64_t, int>(
         2.5f, int_sum_plus{}, [](std::size_t i) { return int(i % 101) - 50; }, -1.f);
 
-    // Results of 1 and 2 bytes, which the writes of the initial value for an empty input take in vectors
-    test_segments<13, std::uint8_t, std::uint8_t, int, int>(
-        std::uint8_t{3}, std::plus<std::uint8_t>{}, [](std::size_t i) { return std::uint8_t(i % 7); },
-        std::uint8_t{255});
+    // Results of 2 bytes, as above
     test_segments<14, std::uint16_t, std::uint16_t, std::int64_t, int>(
         std::uint16_t{3}, std::plus<std::uint16_t>{}, [](std::size_t i) { return std::uint16_t(i % 1000); },
         std::uint16_t{65535});
+#endif // !PSTL_USE_DEBUG
 
     test_unordered<39>();
     test_edge_segment_distributions<44>();
@@ -1175,11 +1182,15 @@ main()
     test_usm<sycl::usm::alloc::shared, 103>();
     test_usm<sycl::usm::alloc::device, 103>();
     test_usm_vector_edges<sycl::usm::alloc::device, int, 104>();
-    test_usm_vector_edges<sycl::usm::alloc::device, std::int64_t, 105>();
     test_buffer<106>();
-    // The sum of two values exceeds 32 bits; 2^24 + 1 is not exact in float
+    // The sum of two values exceeds 32 bits
     test_accumulator_type_first<107>(std::uint64_t{1}, std::uint32_t{4'000'000'000u}, std::uint32_t{3'000'000'000u});
+#if !PSTL_USE_DEBUG
+    // Not in debug builds (see above)
+    test_usm_vector_edges<sycl::usm::alloc::device, std::int64_t, 105>();
+    // 2^24 + 1 is not exact in float
     test_accumulator_type_first<109>(0.5, 16777216.f, 1.f);
+#endif // !PSTL_USE_DEBUG
 #endif
 
     return done();
