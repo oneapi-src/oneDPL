@@ -955,7 +955,8 @@ test_accumulator_type_first(Acc init, T big, T small)
     auto policy = TestUtils::get_dpcpp_test_policy();
     sycl::queue q = policy.queue();
     const sycl::device device = q.get_device();
-    if (!device.is_gpu() || oneapi::dpl::__internal::__min_max_sub_group_size(q).second == 0)
+    if (!device.is_gpu() || !TestUtils::has_type_support<Acc>(device) ||
+        oneapi::dpl::__internal::__min_max_sub_group_size(q).second == 0)
         return;
 
     std::mt19937 gen(42);
