@@ -1245,11 +1245,19 @@ struct __segmented_reduce_work_group_tuning
         return __input_size <= __max_guarded_input_size && __applies_guarded(__q, __input_size, __num_segments);
     }
 
-    // The longest segment that a work-group reduces; none is longer than a small input, so it needs no guard
+    // The longest segment that a per-segment path with the cap __cap reduces; none is longer than a small input, so it
+    // needs no guard
+    static std::size_t
+    __capped_length(const std::size_t __input_size, const std::size_t __cap)
+    {
+        return __input_size <= __max_input_size ? __input_size : __cap;
+    }
+
+    // The longest segment that a work-group reduces
     static std::size_t
     __max_segment_length(const std::size_t __input_size)
     {
-        return __input_size <= __max_input_size ? __input_size : __max_guarded_segment_length;
+        return __capped_length(__input_size, __max_guarded_segment_length);
     }
 
     static bool
@@ -1521,12 +1529,11 @@ struct __segmented_reduce_sub_group_tuning
                __input_size <= __max_guarded_average_length * __num_segments;
     }
 
-    // The longest segment that a sub-group reduces; none is longer than a small input, so it needs no guard
+    // The longest segment that a sub-group reduces
     static std::size_t
     __max_segment_length(const std::size_t __input_size)
     {
-        return __input_size <= __segmented_reduce_work_group_tuning::__max_input_size ? __input_size
-                                                                                      : __max_guarded_segment_length;
+        return __segmented_reduce_work_group_tuning::__capped_length(__input_size, __max_guarded_segment_length);
     }
 };
 
